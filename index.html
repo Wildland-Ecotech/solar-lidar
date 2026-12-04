@@ -80,6 +80,7 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:0}
       <label for="cell">Detail<select id="cell"><option value="1" selected>1 m (full lidar)</option><option value="2">2 m</option><option value="4">4 m</option><option value="8">8 m</option><option value="16">16 m</option></select></label>
     </div>
     <div class="sl"><span>Grid</span><b id="cellsz">–</b></div>
+    <div class="row"><label for="pace">Request pace to USGS<select id="pace"><option value="2000" selected>Gentle: one tile every 2 s</option><option value="5000">Slow: one tile every 5 s</option><option value="10000">Very slow: one tile every 10 s</option><option value="350">Fast: three at once (often blocked)</option></select></label></div>
     <button class="btn primary" id="load" type="button">Load USGS 3DEP elevation</button>
     <button class="btn" id="refetch" type="button" hidden>Download again from USGS</button>
     <div class="drop"><label for="file">Or open a GeoTIFF DEM from The National Map:</label><br><input id="file" type="file" accept=".tif,.tiff,image/tiff"></div>
@@ -193,12 +194,13 @@ let MAXN=4096;
 
 /* ---------- saved settings (this browser only) ---------- */
 function loadSaved(){ try{ return JSON.parse(localStorage.getItem(KEY))||null; }catch(e){ return null; } }
-function save(){ try{ localStorage.setItem(KEY,JSON.stringify({preset:+$("preset").value,lat:$("lat").value,lon:$("lon").value,ext:$("ext").value,cell:$("cell").value})); }catch(e){} }
+function save(){ try{ localStorage.setItem(KEY,JSON.stringify({preset:+$("preset").value,lat:$("lat").value,lon:$("lon").value,ext:$("ext").value,cell:$("cell").value,pace:$("pace").value})); }catch(e){} }
 
 /* ---------- terrain cache: IndexedDB in this browser, newest 6 areas kept ---------- */
 const CACHE_MAX=6;
-function idb(){ return new Promise((res,rej)=>{ let r; try{ r=indexedDB.open("terrain-solar-study",2); }catch(e){ return rej(e); }
-  r.onupgradeneeded=()=>{ for(const n of ["terrain","meta","tiles"]) if(!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n); }; r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+function idb(){ return new Promise((res,rej)=>{ let r; try{ r=indexedDB.open("terrain-solar-study",3); }catch(e){ return rej(e); }
+  r.onupgradeneeded=()=>{ for(const n of ["terrain","meta","tiles","tmeta"]) if(!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n); };
+  r.onsuccess=()=>{ r.result.onversionchange=()=>r.result.close(); res(r.result); }; r.onerror=()=>rej(r.error); r.onblocked=()=>rej(new Error("storage is held by another open tab of this page")); }); }
 const txDone=tx=>new Promise((res,rej)=>{ tx.oncomplete=()=>res(); tx.onerror=tx.onabort=()=>rej(tx.error); });
 const reqP=r=>new Promise((res,rej)=>{ r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); });
 async function cacheGet(key){ try{ const db=await idb(), v=await reqP(db.transaction("terrain").objectStore("terrain").get(key)); db.close(); return v||null; }catch(e){ return null; } }
@@ -209,13 +211,17 @@ async function cachePut(key,T){ try{ const db=await idb(), now=Date.now();
     if(old.length){ tx=db.transaction(["terrain","meta"],"readwrite"); for(const [k] of old){ tx.objectStore("terrain").delete(k); tx.objectStore("meta").delete(k); } await txDone(tx); }
     db.close(); return true; }catch(e){ return false; } }
 
-// tiles of an unfinished download are kept so a blocked or cancelled load can continue where it stopped
-async function tileGet(key){ try{ const db=await idb(), v=await reqP(db.transaction("tiles").objectStore("tiles").get(key)); db.close(); return v||null; }catch(e){ return null; } }
-async function tilePut(key,d){ try{ const db=await idb(), tx=db.transaction("tiles","readwrite"); tx.objectStore("tiles").put(d,key); await txDone(tx); db.close(); }catch(e){} }
-async function tilesClear(){ try{ const db=await idb(), tx=db.transaction("tiles","readwrite"); tx.objectStore("tiles").clear(); await txDone(tx); db.close(); }catch(e){} }
+// every tile that downloads is saved at once and kept across refreshes, whether or not the whole area finishes; oldest dropped past TILE_MAX
+const TILE_MAX=200; let storeFail="";
+async function tileGet(key){ try{ const db=await idb(), v=await reqP(db.transaction("tiles").objectStore("tiles").get(key)); db.close(); return v||null; }catch(e){ storeFail=e.message||String(e); return null; } }
+async function tilePut(key,d){ try{ const db=await idb(), tx=db.transaction(["tiles","tmeta"],"readwrite"); tx.objectStore("tiles").put(d,key); tx.objectStore("tmeta").put(Date.now(),key); await txDone(tx); db.close(); return true; }catch(e){ storeFail=e.message||String(e); return false; } }
+async function tilesPrune(){ try{ const db=await idb(); let tx=db.transaction("tmeta"); const keys=await reqP(tx.objectStore("tmeta").getAllKeys()), times=await reqP(tx.objectStore("tmeta").getAll());
+    const old=keys.map((k,i)=>[k,times[i]]).sort((a,b)=>b[1]-a[1]).slice(TILE_MAX);
+    if(old.length){ tx=db.transaction(["tiles","tmeta"],"readwrite"); for(const [k] of old){ tx.objectStore("tiles").delete(k); tx.objectStore("tmeta").delete(k); } await txDone(tx); } db.close(); }catch(e){} }
+try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
 
 /* ---------- polite USGS requests: spaced out, few at once, backing off when the server refuses ---------- */
-const net={gap:350,minGap:350,maxGap:3000,last:0,pauseUntil:0,slow:false,everOk:false,csp:false,okRun:0};
+const net={gap:2000,minGap:2000,maxGap:20000,conc:1,last:0,pauseUntil:0,slow:false,everOk:false,csp:false,okRun:0};
 document.addEventListener("securitypolicyviolation",e=>{ if(String(e.blockedURI||"").includes("nationalmap")) net.csp=true; });
 const abortErr=()=>new DOMException("Download cancelled","AbortError");
 function sleep(ms,sig){ return new Promise((res,rej)=>{ if(sig&&sig.aborted) return rej(abortErr()); const t=setTimeout(res,ms); if(sig) sig.addEventListener("abort",()=>{clearTimeout(t);rej(abortErr());},{once:true}); }); }
@@ -229,15 +235,15 @@ async function politeTiff(url,job){
       const r=await fetch(url,{signal:c.signal});
       if(!r.ok){ const e=new Error("USGS answered HTTP "+r.status); e.fatal=r.status<500&&r.status!==429&&r.status!==408; const ra=parseFloat(r.headers.get("retry-after")); if(ra>0) wait=ra*1000; throw e; }
       if((r.headers.get("content-type")||"").includes("json")){ const j=await r.json(), code=(j.error&&j.error.code)||0, e=new Error("USGS error"+(code?" "+code:"")+": "+((j.error&&j.error.message)||"no details")); e.fatal=code<500; throw e; }
-      const buf=await r.arrayBuffer(); net.everOk=true; if(++net.okRun>=4){ net.okRun=0; net.gap=Math.max(net.minGap,net.gap*0.7); }
+      const buf=await r.arrayBuffer(); net.everOk=true; net.last=Date.now(); if(++net.okRun>=4){ net.okRun=0; net.gap=Math.max(net.minGap,net.gap*0.8); }
       return buf;
     }catch(e){
       if(sig.aborted) throw abortErr();
       if(e.name==="TypeError"||e.name==="AbortError"){ await sleep(60); // let a blocked-by-page report arrive first
         if(net.csp||navigator.onLine===false){ const u=new Error("This page cannot reach the USGS server"); u.unreachable=true; throw u; }
         e=new Error(timedOut?"USGS did not answer within 90 seconds":"USGS dropped the request without a readable reply (its gateway does this with a 502 when it is throttling or overloaded)"); }
-      const max=net.everOk?6:2; if(e.fatal||attempt>=max){ if(!net.everOk&&!e.fatal) e.unreachable=true; throw e; }
-      wait=Math.min(90000,Math.max(wait,3000*Math.pow(2,attempt-1)))*(0.8+0.4*Math.random());
+      net.last=Date.now(); const max=net.everOk||job.reused?8:2; if(e.fatal||attempt>=max){ if(!net.everOk&&!e.fatal) e.unreachable=true; throw e; }
+      wait=Math.min(120000,Math.max(wait,8000*Math.pow(2,attempt-1)))*(0.8+0.4*Math.random());
       net.okRun=0; net.slow=true; net.gap=Math.min(net.maxGap,net.gap*2); net.pauseUntil=Math.max(net.pauseUntil,Date.now()+wait);
       job.onWait(Math.round((net.pauseUntil-Date.now())/1000),attempt+1,max,e.message);
     }finally{ clearTimeout(to); sig.removeEventListener("abort",onA); }
@@ -348,14 +354,14 @@ function finishTerrain(z,W,H,dx,dy,lat,lon,name,sample){ const [mn,mx]=clean(z);
 // grid plan for an area: N cells per side, t x t tiles of px pixels each
 function plan(ext,cellReq){ let N=Math.round(ext/cellReq); if(N<=TILE) return {N,t:1,px:N,cell:ext/N}; N=Math.min(MAXN,Math.ceil(N/TILE)*TILE); const t=N/TILE; return {N,t,px:TILE,cell:ext/N}; }
 async function fetchTile(bbox,px,job){
-  const key=bbox.map(v=>v.toFixed(2)).join(",")+"|"+px, hit=await tileGet(key); if(hit&&hit.length===px*px){ job.reused++; return hit; }
+  const key=bbox.map(v=>v.toFixed(2)).join(",")+"|"+px, hit=job.fresh?null:await tileGet(key); if(hit&&hit.length===px*px){ job.reused++; return hit; }
   const url="https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?bbox="+bbox.join(",")+
     "&bboxSR=3857&imageSR=3857&size="+px+","+px+"&format=tiff&pixelType=F32&noDataInterpretation=esriNoDataMatchAny&interpolation=RSP_BilinearInterpolation&f=image";
   for(let bad=0;;bad++){
     const buf=await politeTiff(url,job);
     try{ const tiff=await GeoTIFF.fromArrayBuffer(buf), img=await tiff.getImage();
       if(img.getWidth()!==px||img.getHeight()!==px){ const e=new Error("USGS returned a "+img.getWidth()+" × "+img.getHeight()+" tile where "+px+" × "+px+" was requested"); e.fatal=true; throw e; }
-      const d=Float32Array.from(await img.readRasters({interleave:true})); await tilePut(key,d); return d;
+      const d=Float32Array.from(await img.readRasters({interleave:true})); if(await tilePut(key,d)) job.stored++; return d;
     }catch(e){ if(e.fatal||bad>=1) throw e.fatal?e:new Error("USGS sent a tile that could not be read as a TIFF ("+e.message+")"); }
   }
 }
@@ -364,12 +370,12 @@ async function fetch3DEP(lat,lon,ext,cellReq,job){
   const {N,t,px,cell}=plan(ext,cellReq), z=new Float32Array(N*N), span=2*h/t, jobs=[];
   for(let j=0;j<t;j++) for(let i=0;i<t;i++) jobs.push([i,j]);
   job.total=t*t; job.done=0; job.onP();
-  // up to 3 requests at once; after the first refusal the download continues one request at a time
+  // one request at a time unless the Fast pace is chosen; after any refusal it is always one at a time
   const run=async w=>{ while(jobs.length){ if(w>0&&net.slow) return; const [i,j]=jobs.shift();
       const d=await fetchTile([X-h+i*span,Y+h-(j+1)*span,X-h+(i+1)*span,Y+h-j*span],px,job);
       for(let r=0;r<px;r++) z.set(d.subarray(r*px,(r+1)*px),(j*px+r)*N+i*px);
       job.done++; job.onP(); } };
-  try{ await Promise.all([0,1,2].slice(0,Math.min(3,jobs.length)).map(run)); }
+  try{ await Promise.all([0,1,2].slice(0,Math.min(net.conc,jobs.length)).map(run)); }
   catch(e){ job.ctrl.abort(); throw e; } // stop the other requests of this load
   const T=finishTerrain(z,N,N,cell,cell,lat,lon,"USGS 3DEP · "+lat.toFixed(4)+", "+lon.toFixed(4));
   T.tiles=t*t;
@@ -617,26 +623,23 @@ async function loadLive(force){
   if(!(lat>-15&&lat<72&&lon>-180&&lon<180)){ status("Enter a latitude and longitude inside the US.",true); return false; }
   save(); $("refetch").hidden=true;
   const key=[lat.toFixed(5),lon.toFixed(5),ext,cell].join("|");
-  const job={ctrl:new AbortController(),total:0,done:0,reused:0,surround:false,waiting:"",
+  const pace=+$("pace").value, job={ctrl:new AbortController(),total:0,done:0,reused:0,stored:0,fresh:force===true,surround:false,
     onP(){ $("prog").style.width=(this.total?this.done/this.total*100:0)+"%"; status(this.surround?"Downloading the wider surround…":"Downloading USGS 3DEP tile "+Math.min(this.done+1,this.total)+" of "+this.total+"…"); },
-    onWait(sec,n,max,why){ status(why+". Pausing "+sec+" s, then try "+n+" of "+max+" for this tile; continuing one request at a time. "+this.done+" of "+this.total+" tiles are done.",true); } };
-  loading=job; $("load").textContent="Cancel download"; net.slow=false; net.gap=net.minGap; net.pauseUntil=0;
+    onWait(sec,n,max,why){ status(why+". Pausing "+sec+" s, then try "+n+" of "+max+" for this tile, with requests now "+Math.round(net.gap/1000)+" s apart. "+this.done+" of "+this.total+" tiles are done and saved.",true); } };
+  loading=job; $("load").textContent="Cancel download"; net.slow=false; net.minGap=net.gap=pace; net.conc=pace<1000?3:1; net.maxGap=Math.max(20000,pace*4); net.pauseUntil=0; storeFail="";
   try{
     if(force!==true){ const c=await cacheGet(key); if(c&&c.z&&c.W){ status("Opening saved terrain…"); await sleep(30); await useTerrain(c);
         status("Opened from this browser's saved copy, downloaded "+new Date(c.savedAt).toLocaleDateString()+": "+c.W.toLocaleString()+" × "+c.H.toLocaleString()+" cells of "+fmtCell(c.dx)+"."+(c.ctx?" Surround: "+(c.ctx.ext/1000)+" km.":" No surround.")); $("refetch").hidden=false; return true; } }
-    // partial tiles belong to one area: starting a different area, or a forced re-download, discards them
-    let last=null; try{ last=localStorage.getItem(KEY+":job"); }catch(e){}
-    if(last!==key||force===true) await tilesClear(); try{ localStorage.setItem(KEY+":job",key); }catch(e){}
     const T=await fetch3DEP(lat,lon,ext,cell,job);
     $("prog").style.width="0"; status("Building terrain…"); await sleep(30); await useTerrain(T);
-    const kept=T.note?false:await cachePut(key,T); if(kept) await tilesClear();
-    status("Loaded "+T.tiles+" tile"+(T.tiles>1?"s":"")+" from USGS 3DEP"+(job.reused?" ("+job.reused+" reused from an earlier attempt)":"")+", stitched to "+T.W.toLocaleString()+" × "+T.H.toLocaleString()+" cells of "+fmtCell(T.dx)+"."+(T.ctx?" Surround: "+(T.ctx.ext/1000)+" km at "+fmtCell(T.ctx.dx)+".":"")+(T.note||"")+(kept?" Saved in this browser for next time.":""),!!T.note);
+    const kept=T.note?false:await cachePut(key,T); tilesPrune();
+    status("Loaded "+T.tiles+" tile"+(T.tiles>1?"s":"")+" from USGS 3DEP"+(job.reused?" ("+job.reused+" reused from tiles saved earlier)":"")+", stitched to "+T.W.toLocaleString()+" × "+T.H.toLocaleString()+" cells of "+fmtCell(T.dx)+"."+(T.ctx?" Surround: "+(T.ctx.ext/1000)+" km at "+fmtCell(T.ctx.dx)+".":"")+(T.note||"")+(kept?" Saved in this browser for next time.":""),!!T.note);
     return true; }
-  catch(e){ $("prog").style.width="0"; const part=job.done?" The "+job.done+" of "+job.total+" tiles already downloaded are kept in this browser, so Load continues from there.":"";
+  catch(e){ $("prog").style.width="0"; const got=job.reused+job.stored, part=got?" "+got+" of "+job.total+" tiles are saved in this browser and survive a refresh, so Load continues from there.":(job.done&&storeFail?" This browser refused to save tiles ("+storeFail+"), so nothing was kept; a private window or blocked site storage causes this.":"");
     if(e.name==="AbortError") status("Download cancelled."+part,true);
     else if(e.unreachable) status("This page could not reach the USGS server. Hosted previews block outside requests: download this page and open the file in your browser, or open a GeoTIFF DEM above. If you are already running the downloaded file, check your connection.",true);
     else if(e.fatal) status("USGS rejected the request: "+e.message+".",true);
-    else status("Download stopped: "+e.message+", and it did not recover after several pauses."+part+" Wait a few minutes before pressing Load again so the server lifts its block.",true);
+    else status("Download stopped: "+e.message+", and it did not recover after several pauses."+part+" Wait a few minutes before pressing Load again, or pick a slower request pace.",true);
     return false; }
   finally{ loading=null; $("load").textContent="Load USGS 3DEP elevation"; }
 }
@@ -648,7 +651,8 @@ $("ext").onchange=$("cell").onchange=()=>{planLabel(); save();};
 (()=>{ const s=loadSaved(); if(!s) return; // restore the last place, including typed coordinates
   if(s.preset>=0&&s.preset<PRESETS.length) $("preset").value=s.preset;
   if(isFinite(parseFloat(s.lat))&&isFinite(parseFloat(s.lon))){ $("lat").value=s.lat; $("lon").value=s.lon; }
-  if([...$("ext").options].some(o=>o.value===s.ext)) $("ext").value=s.ext; if([...$("cell").options].some(o=>o.value===s.cell)) $("cell").value=s.cell; })();
+  if([...$("ext").options].some(o=>o.value===s.ext)) $("ext").value=s.ext; if([...$("cell").options].some(o=>o.value===s.cell)) $("cell").value=s.cell; if([...$("pace").options].some(o=>o.value===s.pace)) $("pace").value=s.pace; })();
+$("pace").onchange=save;
 planLabel();
 $("load").onclick=()=>{ if(loading) loading.ctrl.abort(); else loadLive(); }; $("refetch").onclick=()=>loadLive(true);
 $("demo").onclick=async()=>{ await useTerrain(synthTerrain(1024)); status("Showing synthetic sample terrain, not real elevation."); };

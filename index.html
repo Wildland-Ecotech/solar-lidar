@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terrain Solar Study</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: survey instrument. Controls left, 3D terrain center, site report right; stacks on phones. */
+:root{--bg:#eef1f3;--panel:#fff;--ink:#17222b;--muted:#5c6b76;--line:#d5dce1;--accent:#c9650a;--sky:#dfe7ec;--cold:#2f6f9f;
+--display:"Bricolage Grotesque","Trebuchet MS",sans-serif;--body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1519;--panel:#172026;--ink:#e6edf1;--muted:#8fa0ab;--line:#2a363e;--accent:#f59b3a;--sky:#0b1014;--cold:#6fb0dc}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1519;--panel:#172026;--ink:#e6edf1;--muted:#8fa0ab;--line:#2a363e;--accent:#f59b3a;--sky:#0b1014;--cold:#6fb0dc}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 var(--body)}
+h1,h2{font-family:var(--display);margin:0;text-wrap:balance}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.app{display:grid;grid-template-columns:300px minmax(0,1fr) 340px;height:100%;min-height:0}
+.side{background:var(--panel);overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:18px}
+.side.left{border-right:1px solid var(--line)}.side.right{border-left:1px solid var(--line)}
+h1{font-size:22px;line-height:1.1}
+.lede{color:var(--muted);margin:6px 0 0;font-size:13px}
+h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-family:var(--body);font-weight:600}
+.grp{display:flex;flex-direction:column;gap:9px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row>label{flex:1 1 90px;display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted);min-width:0}
+input[type=number],select{width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+input[type=range]{width:100%;accent-color:var(--accent);margin:0}
+.btn{padding:7px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips .btn{padding:4px 9px;font-size:12px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.seg .btn{font-size:12px;padding:7px 6px;text-align:center}
+.seg .btn[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.sl{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+.sl b{color:var(--ink);font-weight:500;font-family:var(--mono)}
+.status{font-size:12px;color:var(--muted);border-left:3px solid var(--line);padding:2px 0 2px 8px}
+.status.warn{border-color:var(--accent);color:var(--ink)}
+.drop{border:1px dashed var(--line);border-radius:6px;padding:8px;font-size:12px;color:var(--muted)}
+.drop input{font-size:12px;max-width:100%}
+.stage{position:relative;min-width:0;min-height:0;background:var(--sky)}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.hud{position:absolute;left:16px;bottom:16px;right:16px;display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;pointer-events:none}
+.card{background:color-mix(in srgb,var(--panel) 88%,transparent);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px}
+.tag{position:absolute;top:16px;left:16px}
+.tag.sample{border-color:var(--accent)}
+.ramp{height:8px;width:200px;max-width:100%;border-radius:4px;margin:5px 0 3px;background:linear-gradient(90deg,#1b1f4a,#5b2a86,#b5367a,#f0703a,#fbd45c,#fffbe0)}
+#prog{position:absolute;top:0;left:0;height:3px;background:var(--accent);width:0;transition:width .15s}
+@media (max-width:1100px){.app{grid-template-columns:280px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}.side.right{grid-column:1/-1;border-left:0;border-top:1px solid var(--line);max-height:45vh}}
+@media (max-width:700px){html,body{height:auto}.app{display:flex;flex-direction:column;height:auto}.stage{height:62vh;order:-1}.side{overflow:visible;max-height:none!important;border:0;border-top:1px solid var(--line)}}
+</style>
+<div class="app">
+<aside class="side left">
+  <header>
+    <h1>Terrain Solar Study</h1>
+    <p class="lede">Clear-sky sun and terrain shadow from USGS 3DEP lidar elevation. Click the terrain to test a panel site.</p>
+  </header>
+
+  <section class="grp" aria-labelledby="h-terrain">
+    <h2 id="h-terrain">Terrain</h2>
+    <div class="row"><label for="preset">Place<select id="preset"></select></label></div>
+    <div class="row">
+      <label for="lat">Latitude<input id="lat" type="number" step="0.0001" value="38.0228"></label>
+      <label for="lon">Longitude<input id="lon" type="number" step="0.0001" value="-107.6714"></label>
+    </div>
+    <div class="row">
+      <label for="ext">Area width<select id="ext"><option value="500">0.5 km</option><option value="1000">1 km</option><option value="2000">2 km</option><option value="4000">4 km</option><option value="6000" selected>6 km</option><option value="10000">10 km</option><option value="16000">16 km</option></select></label>
+      <label for="res">Grid<select id="res"><option>128</option><option selected>256</option><option>384</option><option>512</option></select></label>
+    </div>
+    <div class="sl"><span>Cell size</span><b id="cellsz">23.4 m</b></div>
+    <button class="btn primary" id="load" type="button">Load USGS 3DEP elevation</button>
+    <div class="drop"><label for="file">Or open a GeoTIFF DEM from The National Map:</label><br><input id="file" type="file" accept=".tif,.tiff,image/tiff"></div>
+    <button class="btn" id="demo" type="button">Use synthetic sample terrain</button>
+    <div class="status" id="status" role="status">Starting…</div>
+  </section>
+
+  <section class="grp" aria-labelledby="h-sun">
+    <h2 id="h-sun">Sun</h2>
+    <div class="sl"><span>Date</span><b id="dateL">Dec 21</b></div>
+    <input id="doy" type="range" min="1" max="365" value="355" aria-label="Day of year">
+    <div class="chips"><button class="btn" data-doy="355" type="button">Dec 21</button><button class="btn" data-doy="80" type="button">Mar 21</button><button class="btn" data-doy="172" type="button">Jun 21</button><button class="btn" data-doy="264" type="button">Sep 21</button></div>
+    <div class="sl"><span>Time <span id="tzL"></span></span><b id="timeL">10:30</b></div>
+    <input id="tod" type="range" min="0" max="1435" step="5" value="630" aria-label="Time of day">
+    <div class="row"><button class="btn" id="play" type="button">Play day</button><span class="sl" style="flex:1"><span>Sun</span><b id="sunL">–</b></span></div>
+  </section>
+
+  <section class="grp" aria-labelledby="h-view">
+    <h2 id="h-view">Map</h2>
+    <div class="seg" id="modes">
+      <button class="btn" data-mode="live" aria-pressed="true" type="button">Live shadow</button>
+      <button class="btn" data-mode="day" aria-pressed="false" type="button">Sun hours, this day</button>
+      <button class="btn" data-mode="year" aria-pressed="false" type="button">Sun hours, year avg</button>
+      <button class="btn" data-mode="energy" aria-pressed="false" type="button">Panel energy, year</button>
+    </div>
+    <div class="sl"><span>Vertical exaggeration</span><b id="exL">1.0×</b></div>
+    <input id="exag" type="range" min="1" max="3" step="0.1" value="1" aria-label="Vertical exaggeration">
+  </section>
+
+  <section class="grp" aria-labelledby="h-panel">
+    <h2 id="h-panel">Panel</h2>
+    <div class="sl"><span>Tilt from horizontal</span><b id="tiltL">38°</b></div>
+    <input id="tilt" type="range" min="0" max="90" step="1" value="38" aria-label="Panel tilt">
+    <div class="sl"><span>Facing (azimuth)</span><b id="pazL">180° S</b></div>
+    <input id="paz" type="range" min="0" max="359" step="1" value="180" aria-label="Panel azimuth">
+  </section>
+</aside>
+
+<main class="stage" id="stage">
+  <canvas id="gl" aria-label="3D terrain with sun and shadow"></canvas>
+  <div id="prog"></div>
+  <div class="card tag" id="tag">Loading terrain…</div>
+  <div class="hud">
+    <div class="card" id="legend"><div id="legT">Live shadow</div><div class="ramp" id="ramp" hidden></div><div class="sl" id="legR" hidden><b id="legMin">0</b><b id="legMax">1</b></div><div id="legN" style="color:var(--muted)">Drag to orbit, scroll to zoom, click to place the site</div></div>
+  </div>
+</main>
+
+<style>
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13px}
+.kv span{color:var(--muted)}.kv b{font-weight:500;font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+.big{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tile{border:1px solid var(--line);border-radius:8px;padding:9px 10px}
+.tile small{display:block;color:var(--muted);font-size:11px}
+.tile b{font-family:var(--mono);font-size:19px;font-weight:500}
+.tile.opt b{font-size:15px;white-space:nowrap}
+.tile em{font-style:normal;font-size:11px;color:var(--muted);display:block}
+.tile.opt{border-color:var(--accent)}
+canvas.chart{width:100%;display:block;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.key{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.key i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:4px;border-radius:2px}
+.note{font-size:12px;color:var(--muted);margin:0}
+</style>
+<aside class="side right">
+  <section class="grp" aria-labelledby="h-site">
+    <h2 id="h-site">Selected site</h2>
+    <div class="kv">
+      <span>Position</span><b id="sPos">–</b>
+      <span>Elevation</span><b id="sElev">–</b>
+      <span>Ground slope, facing</span><b id="sSlope">–</b>
+    </div>
+  </section>
+
+  <section class="grp" aria-labelledby="h-hor">
+    <h2 id="h-hor">Terrain horizon and sun paths</h2>
+    <canvas class="chart" id="horC" height="190"></canvas>
+    <div class="key"><span><i style="background:var(--cold)"></i>Dec 21</span><span><i style="background:var(--muted)"></i>Equinox</span><span><i style="background:var(--accent)"></i>Jun 21</span><span><i style="background:var(--ink)"></i>Selected day</span></div>
+    <div class="kv">
+      <span>Direct sun, Dec 21</span><b id="hDec">–</b>
+      <span>Direct sun, Mar 21</span><b id="hMar">–</b>
+      <span>Direct sun, Jun 21</span><b id="hJun">–</b>
+    </div>
+  </section>
+
+  <section class="grp" aria-labelledby="h-en">
+    <h2 id="h-en">Panel yield at this site, clear sky</h2>
+    <div class="big">
+      <div class="tile"><small>Current tilt and facing</small><b id="eCur">–</b><em id="eCurN">kWh/m² per year</em></div>
+      <div class="tile"><small>Lost to terrain shade</small><b id="eLoss">–</b><em>of unobstructed yield</em></div>
+      <div class="tile opt"><small>Best for the full year</small><b id="oYear">–</b><em id="oYearN">–</em><button class="btn" id="useYear" type="button" style="margin-top:6px;padding:3px 8px;font-size:12px">Apply</button></div>
+      <div class="tile opt"><small>Best for Nov to Feb</small><b id="oWin">–</b><em id="oWinN">–</em><button class="btn" id="useWin" type="button" style="margin-top:6px;padding:3px 8px;font-size:12px">Apply</button></div>
+    </div>
+    <canvas class="chart" id="monC" height="150"></canvas>
+    <div class="key"><span><i style="background:var(--accent);height:8px"></i>With terrain shade</span><span><i style="background:var(--line);height:8px"></i>Unobstructed</span><span>kWh/m² per day, by month</span></div>
+  </section>
+
+  <p class="note">Geometry only: no clouds, snow cover, trees or buildings (bare-earth elevation). Ridges outside the loaded area cast no shadow here, so load a wide enough area to include the skyline. Irradiance uses a simple clear-sky model with an altitude correction and 10% diffuse light.</p>
+</aside>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/geotiff@2.1.3/dist-browser/geotiff.js"></script>
+<script>
+(function(){
+"use strict";
+const $=id=>document.getElementById(id), D2R=Math.PI/180, R2D=180/Math.PI, K=90, OBS=2;
+const PRESETS=[["Ouray, CO",38.0228,-107.6714],["Telluride, CO",37.9375,-107.8123],["Crested Butte, CO",38.8697,-106.9878],["Breckenridge, CO",39.4817,-106.0384],["Big Sky, MT",45.2847,-111.4010],["Jackson Hole (Teton Village), WY",43.5875,-110.8279],["Alta, UT",40.5884,-111.6386],["Custom coordinates",null,null]];
+const MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const S={T:null,hor:null,mode:"live",doy:355,tod:630,tilt:38,paz:180,exag:1,site:null,siteS:null,playing:false,job:0,tz:-7};
+
+/* ---------- solar geometry (NOAA) ---------- */
+function sun(doy,minLocal,lat,lon,tz){
+  const utc=minLocal-tz*60, jd=Date.UTC(2027,0,doy)/864e5+2440587.5+utc/1440, t=(jd-2451545)/36525;
+  const L0=(280.46646+t*(36000.76983+t*0.0003032))%360, M=(357.52911+t*(35999.05029-0.0001537*t))*D2R;
+  const e=0.016708634-t*(0.000042037+0.0000001267*t);
+  const C=Math.sin(M)*(1.914602-t*(0.004817+0.000014*t))+Math.sin(2*M)*(0.019993-0.000101*t)+Math.sin(3*M)*0.000289;
+  const om=(125.04-1934.136*t)*D2R, lam=(L0+C-0.00569-0.00478*Math.sin(om))*D2R;
+  const eps=(23+(26+(21.448-t*(46.815+t*(0.00059-t*0.001813)))/60)/60+0.00256*Math.cos(om))*D2R;
+  const dec=Math.asin(Math.sin(eps)*Math.sin(lam)), y=Math.tan(eps/2)**2, l0=L0*D2R;
+  const eot=4*R2D*(y*Math.sin(2*l0)-2*e*Math.sin(M)+4*e*y*Math.sin(M)*Math.cos(2*l0)-0.5*y*y*Math.sin(4*l0)-1.25*e*e*Math.sin(2*M));
+  const tst=(((utc+eot+4*lon)%1440)+1440)%1440, ha=(tst/4-180)*D2R, la=lat*D2R;
+  const cz=Math.sin(la)*Math.sin(dec)+Math.cos(la)*Math.cos(dec)*Math.cos(ha), zen=Math.acos(Math.max(-1,Math.min(1,cz)));
+  let a=Math.acos(Math.max(-1,Math.min(1,(Math.sin(la)*cz-Math.sin(dec))/(Math.cos(la)*Math.sin(zen)||1e-9))))*R2D;
+  const az=ha>0?(a+180)%360:(540-a)%360;
+  return {el:90-zen*R2D,az};
+}
+function dni(el,hkm){ if(el<=0) return 0; const am=1/(Math.sin(el*D2R)+0.50572*Math.pow(el+6.07995,-1.6364)); return 1353*((1-0.14*hkm)*Math.pow(0.7,Math.pow(am,0.678))+0.14*hkm); }
+const dateStr=d=>{const x=new Date(Date.UTC(2027,0,d));return MON[x.getUTCMonth()]+" "+x.getUTCDate();};
+const monthOf=d=>new Date(Date.UTC(2027,0,d)).getUTCMonth();
+const hhmm=m=>String(Math.floor(m/60)).padStart(2,"0")+":"+String(Math.round(m%60)).padStart(2,"0");
+const compass=a=>["N","NE","E","SE","S","SW","W","NW"][Math.round(a/45)%8];
+
+/* ---------- horizon worker ---------- */
+function workerMain(){
+  onmessage=function(ev){
+    const {z,W,H,dx,dy,K,obs,zmax}=ev.data, n=W*H, out=new Uint16Array(K*n);
+    const maxD=Math.hypot(W*dx,H*dy), cell=Math.min(dx,dy), ds=[]; let d=cell;
+    while(d<maxD){ds.push(d); d+=Math.max(cell,d*0.05);}
+    const nd=ds.length;
+    for(let k=0;k<K;k++){
+      const az=k*2*Math.PI/K, ux=Math.sin(az)/dx, uy=-Math.cos(az)/dy;
+      for(let r=0;r<H;r++) for(let c=0;c<W;c++){
+        const i=r*W+c, h0=z[i]+obs, head=zmax-h0; let mt=0;
+        for(let j=0;j<nd;j++){
+          const dd=ds[j]; if(head<mt*dd) break;
+          const x=c+ux*dd, y=r+uy*dd; if(x<0||y<0||x>W-1||y>H-1) break;
+          const x0=x|0, y0=y|0, x1=x0<W-1?x0+1:x0, y1=y0<H-1?y0+1:y0, fx=x-x0, fy=y-y0;
+          const a=z[y0*W+x0], b=z[y0*W+x1], cc=z[y1*W+x0], e=z[y1*W+x1];
+          const zz=(a+(b-a)*fx)*(1-fy)+(cc+(e-cc)*fx)*fy, t=(zz-h0)/dd; if(t>mt) mt=t;
+        }
+        out[k*n+i]=Math.min(65535,Math.round(Math.atan(mt)*18000/Math.PI));
+      }
+      if(k%3===0) postMessage({p:(k+1)/K});
+    }
+    postMessage({hor:out},[out.buffer]);
+  };
+}
+function computeHorizon(T,onP){
+  return new Promise((res,rej)=>{
+    const url=URL.createObjectURL(new Blob(["("+workerMain.toString()+")()"],{type:"text/javascript"}));
+    const w=new Worker(url);
+    w.onmessage=e=>{ if(e.data.hor){w.terminate();URL.revokeObjectURL(url);res(e.data.hor);} else onP(e.data.p); };
+    w.onerror=e=>{w.terminate();rej(new Error(e.message||"worker failed"));};
+    w.postMessage({z:T.z,W:T.W,H:T.H,dx:T.dx,dy:T.dy,K,obs:OBS,zmax:T.zmax});
+  });
+}
+function horAt(i,az){ const n=S.T.W*S.T.H, f=az/360*K, k0=Math.floor(f)%K, k1=(k0+1)%K, t=f-Math.floor(f); return (S.hor[k0*n+i]*(1-t)+S.hor[k1*n+i]*t)/100; }
+
+/* ---------- terrain sources ---------- */
+function finishTerrain(z,W,H,dx,dy,lat,lon,name,sample){
+  let mn=Infinity,mx=-Infinity,bad=0;
+  for(let i=0;i<z.length;i++){const v=z[i]; if(!(v>-500&&v<9000)){bad++;continue;} if(v<mn)mn=v; if(v>mx)mx=v;}
+  if(bad===z.length) throw new Error("No elevation values in this area. 3DEP covers the US and territories.");
+  if(bad) for(let i=0;i<z.length;i++) if(!(z[i]>-500&&z[i]<9000)) z[i]=mn;
+  return {z,W,H,dx,dy,lat,lon,zmin:mn,zmax:mx,name,sample:!!sample};
+}
+async function fetch3DEP(lat,lon,ext,N){
+  const R=6378137, x=R*lon*D2R, y=R*Math.log(Math.tan(Math.PI/4+lat*D2R/2)), h=ext/2/Math.cos(lat*D2R);
+  const url="https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?bbox="+[x-h,y-h,x+h,y+h].join(",")+
+    "&bboxSR=3857&imageSR=3857&size="+N+","+N+"&format=tiff&pixelType=F32&noDataInterpretation=esriNoDataMatchAny&interpolation=RSP_BilinearInterpolation&f=image";
+  const r=await fetch(url); if(!r.ok) throw new Error("USGS returned HTTP "+r.status);
+  if((r.headers.get("content-type")||"").includes("json")){const j=await r.json(); throw new Error((j.error&&j.error.message)||"USGS returned an error");}
+  const tiff=await GeoTIFF.fromArrayBuffer(await r.arrayBuffer()), img=await tiff.getImage();
+  const d=await img.readRasters({interleave:true}), W=img.getWidth(), H=img.getHeight();
+  return finishTerrain(Float32Array.from(d),W,H,ext/W,ext/H,lat,lon,"USGS 3DEP · "+lat.toFixed(4)+", "+lon.toFixed(4));
+}
+function utmToLL(E,Nn,zone){
+  const a=6378137,e2=0.00669438,k0=0.9996,ep2=e2/(1-e2),x=E-500000,M=Nn/k0,mu=M/(a*(1-e2/4-3*e2*e2/64-5*e2*e2*e2/256)),e1=(1-Math.sqrt(1-e2))/(1+Math.sqrt(1-e2));
+  const p=mu+(3*e1/2-27*e1**3/32)*Math.sin(2*mu)+(21*e1*e1/16-55*e1**4/32)*Math.sin(4*mu)+(151*e1**3/96)*Math.sin(6*mu);
+  const N1=a/Math.sqrt(1-e2*Math.sin(p)**2),T1=Math.tan(p)**2,C1=ep2*Math.cos(p)**2,R1=a*(1-e2)/Math.pow(1-e2*Math.sin(p)**2,1.5),Dd=x/(N1*k0);
+  const lat=p-(N1*Math.tan(p)/R1)*(Dd*Dd/2-(5+3*T1+10*C1-4*C1*C1-9*ep2)*Dd**4/24+(61+90*T1+298*C1+45*T1*T1-252*ep2-3*C1*C1)*Dd**6/720);
+  const lon=(Dd-(1+2*T1+C1)*Dd**3/6+(5-2*C1+28*T1-3*C1*C1+8*ep2+24*T1*T1)*Dd**5/120)/Math.cos(p);
+  return [lat*R2D,(zone-1)*6-177+lon*R2D];
+}
+async function loadGeoTIFF(file,res){
+  const tiff=await GeoTIFF.fromBlob(file), img0=await tiff.getImage(0), bb=img0.getBoundingBox(), gk=img0.getGeoKeys()||{};
+  const W0=img0.getWidth(), H0=img0.getHeight(), sc=Math.min(1,res/Math.max(W0,H0)), W=Math.max(2,Math.round(W0*sc)), H=Math.max(2,Math.round(H0*sc));
+  let img=img0; try{ const n=await tiff.getImageCount(); for(let i=1;i<n;i++){const im=await tiff.getImage(i); if(im.getWidth()>=W&&im.getWidth()<img.getWidth()&&Math.abs(im.getWidth()/im.getHeight()-W0/H0)<0.05) img=im;} }catch(e){}
+  const d=await img.readRasters({interleave:true,width:W,height:H,resampleMethod:"bilinear"});
+  let lat,lon,dx,dy,note="";
+  if(gk.GTModelTypeGeoKey===2||(Math.abs(bb[0])<=180&&Math.abs(bb[2])<=180&&Math.abs(bb[1])<=90&&Math.abs(bb[3])<=90)){
+    lon=(bb[0]+bb[2])/2; lat=(bb[1]+bb[3])/2; dx=(bb[2]-bb[0])*111320*Math.cos(lat*D2R)/W; dy=(bb[3]-bb[1])*110574/H;
+  } else {
+    const c=gk.ProjectedCSTypeGeoKey||0, u=(gk.ProjLinearUnitsGeoKey===9002||gk.ProjLinearUnitsGeoKey===9003)?0.3048:1;
+    const zone=c>26900&&c<26924?c-26900:c>32600&&c<32661?c-32600:c>=6330&&c<=6348?c-6329:0;
+    dx=(bb[2]-bb[0])*u/W; dy=(bb[3]-bb[1])*u/H;
+    if(zone){[lat,lon]=utmToLL((bb[0]+bb[2])/2,(bb[1]+bb[3])/2,zone);}
+    else {lat=+$("lat").value; lon=+$("lon").value; note=" Projection not recognized: using the latitude and longitude typed above for the sun.";}
+  }
+  const T=finishTerrain(Float32Array.from(d),W,H,dx,dy,lat,lon,file.name); T.note=note; return T;
+}
+function synthTerrain(N){
+  const z=new Float32Array(N*N); let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  const P=new Float32Array(65*65).map(rnd), ns=(x,y)=>{const x0=Math.floor(x)&63,y0=Math.floor(y)&63,fx=x-Math.floor(x),fy=y-Math.floor(y),sx=fx*fx*(3-2*fx),sy=fy*fy*(3-2*fy);
+    const a=P[y0*65+x0],b=P[y0*65+x0+1],c=P[(y0+1)*65+x0],d=P[(y0+1)*65+x0+1]; return (a+(b-a)*sx)*(1-sy)+(c+(d-c)*sx)*sy;};
+  for(let r=0;r<N;r++) for(let c=0;c<N;c++){
+    const u=c/N,v=r/N; let f=0,amp=1,fr=3,tot=0;
+    for(let o=0;o<6;o++){ f+=amp*(1-Math.abs(2*ns(u*fr+o*9.1,v*fr+o*3.7)-1)); tot+=amp; amp*=0.5; fr*=2.05; }
+    const valley=Math.abs((u-0.5)+0.18*Math.sin(v*5.2)); // north-south valley
+    z[r*N+c]=2350+1500*Math.pow(f/tot,1.6)*Math.min(1,0.15+valley*3.2)+420*valley;
+  }
+  return finishTerrain(z,N,N,6000/N,6000/N,38.02,-107.67,"Synthetic sample terrain",true);
+}
+
+/* ---------- three.js scene ---------- */
+const canvas=$("gl"), renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(2,window.devicePixelRatio||1));
+const scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera(38,1,0.5,2000); cam.position.set(-95,120,175);
+const ctl=new THREE.OrbitControls(cam,canvas); ctl.maxPolarAngle=Math.PI/2-0.02; ctl.minDistance=15; ctl.maxDistance=600; ctl.enableDamping=true; ctl.dampingFactor=0.12;
+const rampStops=["#1b1f4a","#5b2a86","#b5367a","#f0703a","#fbd45c","#fffbe0"];
+const rampTex=(()=>{const c=document.createElement("canvas");c.width=256;c.height=1;const g=c.getContext("2d"),gr=g.createLinearGradient(0,0,256,0);rampStops.forEach((s,i)=>gr.addColorStop(i/(rampStops.length-1),s));g.fillStyle=gr;g.fillRect(0,0,256,1);const t=new THREE.CanvasTexture(c);t.minFilter=t.magFilter=THREE.LinearFilter;return t;})();
+const uni={tMask:{value:null},tRamp:{value:rampTex},mode:{value:0},sunDir:{value:new THREE.Vector3(0,1,0)},sunEl:{value:30},relief:{value:1}};
+const mat=new THREE.ShaderMaterial({uniforms:uni,
+  vertexShader:"attribute float hn; varying vec2 vUv; varying vec3 vN; varying float vH; void main(){vUv=uv;vN=normal;vH=hn;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}",
+  fragmentShader:`uniform sampler2D tMask,tRamp; uniform int mode; uniform vec3 sunDir; uniform float sunEl; varying vec2 vUv; varying vec3 vN; varying float vH;
+  void main(){ vec3 n=normalize(vN); float m=texture2D(tMask,vUv).r; float slope=1.0-n.y;
+    vec3 base=mix(vec3(0.36,0.44,0.34),vec3(0.62,0.57,0.50),smoothstep(0.15,0.6,vH)); base=mix(base,vec3(0.95,0.96,0.98),smoothstep(0.62,0.95,vH)*(1.0-smoothstep(0.25,0.55,slope)));
+    base=mix(base,vec3(0.45,0.42,0.40),smoothstep(0.3,0.7,slope)*0.6);
+    vec3 col;
+    if(mode==0){ float day=smoothstep(-4.0,2.0,sunEl); float ndl=max(dot(n,sunDir),0.0); float direct=ndl*m*smoothstep(0.0,6.0,sunEl);
+      vec3 amb=mix(vec3(0.07,0.09,0.15),vec3(0.36,0.42,0.52),day); vec3 sunC=mix(vec3(1.35,0.85,0.5),vec3(1.25,1.18,1.05),smoothstep(2.0,25.0,sunEl));
+      col=base*(amb+sunC*direct); }
+    else { float hs=0.6+0.4*max(dot(n,normalize(vec3(-0.5,0.7,-0.5))),0.0); col=texture2D(tRamp,vec2(clamp(m,0.004,0.996),0.5)).rgb*hs; }
+    gl_FragColor=vec4(col,1.0); }`});
+let mesh=null, maskTex=null, mask=null, skirt=null;
+const sunBall=new THREE.Mesh(new THREE.SphereGeometry(2.6,20,12),new THREE.MeshBasicMaterial({color:0xffc24a})); scene.add(sunBall);
+const arc=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0xf59b3a})); scene.add(arc);
+const north=(()=>{const c=document.createElement("canvas");c.width=c.height=64;const g=c.getContext("2d");g.font="600 44px sans-serif";g.textAlign="center";g.textBaseline="middle";g.fillStyle="#f59b3a";g.fillText("N",32,34);const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false}));s.scale.set(7,7,1);scene.add(s);return s;})();
+const pin=new THREE.Group(); pin.visible=false; scene.add(pin);
+const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.12,0.12,2.4,8),new THREE.MeshBasicMaterial({color:0x17222b})); pole.position.y=1.2; pin.add(pole);
+const panel=new THREE.Mesh(new THREE.PlaneGeometry(4.2,2.6),new THREE.MeshBasicMaterial({color:0x1d4f8f,side:THREE.DoubleSide})); panel.position.y=2.6; pin.add(panel);
+const panelEdge=new THREE.LineSegments(new THREE.EdgesGeometry(panel.geometry),new THREE.LineBasicMaterial({color:0xffffff})); panel.add(panelEdge);
+
+function sizeR(){ const b=$("stage").getBoundingClientRect(); if(b.width<2||b.height<2) return; renderer.setSize(b.width,b.height,false); cam.aspect=b.width/b.height; cam.updateProjectionMatrix(); }
+new ResizeObserver(sizeR).observe($("stage"));
+function themeR(){ renderer.setClearColor(new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue("--sky").trim()||"#dfe7ec")); drawCharts(); }
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change",themeR);
+new MutationObserver(themeR).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+
+let SC=1; // world units per meter
+function yOf(z){ const T=S.T; return (z-(T.zmin+T.zmax)/2)*SC*S.exag; }
+function buildMesh(){
+  const T=S.T,W=T.W,H=T.H; SC=100/Math.max(W*T.dx,H*T.dy);
+  if(mesh){scene.remove(mesh);mesh.geometry.dispose();} if(maskTex) maskTex.dispose();
+  const g=new THREE.BufferGeometry(), pos=new Float32Array(W*H*3), uv=new Float32Array(W*H*2), hn=new Float32Array(W*H), idx=new Uint32Array((W-1)*(H-1)*6);
+  const wx=W*T.dx*SC, wz=H*T.dy*SC, rel=(T.zmax-T.zmin)||1;
+  for(let r=0;r<H;r++) for(let c=0;c<W;c++){ const i=r*W+c; pos[i*3]=(c/(W-1)-0.5)*wx; pos[i*3+1]=yOf(T.z[i]); pos[i*3+2]=(r/(H-1)-0.5)*wz; uv[i*2]=c/(W-1); uv[i*2+1]=r/(H-1); hn[i]=(T.z[i]-T.zmin)/rel; }
+  let k=0; for(let r=0;r<H-1;r++) for(let c=0;c<W-1;c++){ const a=r*W+c,b=a+1,d=a+W,e=d+1; idx[k++]=a;idx[k++]=d;idx[k++]=b; idx[k++]=b;idx[k++]=d;idx[k++]=e; }
+  g.setAttribute("position",new THREE.BufferAttribute(pos,3)); g.setAttribute("uv",new THREE.BufferAttribute(uv,2)); g.setAttribute("hn",new THREE.BufferAttribute(hn,1)); g.setIndex(new THREE.BufferAttribute(idx,1)); g.computeVertexNormals();
+  mesh=new THREE.Mesh(g,mat); scene.add(mesh);
+  mask=new Uint8Array(W*H).fill(255); maskTex=new THREE.DataTexture(mask,W,H,THREE.LuminanceFormat,THREE.UnsignedByteType); maskTex.minFilter=maskTex.magFilter=THREE.LinearFilter; maskTex.needsUpdate=true; uni.tMask.value=maskTex;
+  north.position.set(0,yOf(T.zmax)+4,-wz/2-6);
+  ctl.target.set(0,0,0);
+}
+function reExag(){ const T=S.T,p=mesh.geometry.attributes.position; for(let i=0;i<T.z.length;i++) p.array[i*3+1]=yOf(T.z[i]); p.needsUpdate=true; mesh.geometry.computeVertexNormals(); north.position.y=yOf(T.zmax)+4; placePin(); }
+const toWorld=(el,az)=>new THREE.Vector3(Math.sin(az*D2R)*Math.cos(el*D2R),Math.sin(el*D2R),-Math.cos(az*D2R)*Math.cos(el*D2R));
+
+/* ---------- map layers ---------- */
+function setLegend(title,mn,mx,note){ $("legT").textContent=title; const heat=mn!==null; $("ramp").hidden=!heat; $("legR").hidden=!heat; if(heat){$("legMin").textContent=mn;$("legMax").textContent=mx;} $("legN").textContent=note; }
+function updateSun(){
+  const T=S.T; if(!T||!S.hor) return; const s=sun(S.doy,S.tod,T.lat,T.lon,S.tz);
+  $("sunL").textContent=s.el>0?s.el.toFixed(1)+"° up, "+s.az.toFixed(0)+"° "+compass(s.az):"below horizon";
+  uni.sunDir.value.copy(toWorld(Math.max(s.el,0),s.az)); uni.sunEl.value=s.el;
+  sunBall.visible=s.el>-1; sunBall.position.copy(toWorld(s.el,s.az).multiplyScalar(82));
+  if(S.mode==="live"){
+    const n=T.W*T.H;
+    if(s.el<=0) mask.fill(0); else { const f=s.az/360*K,k0=Math.floor(f)%K,k1=(k0+1)%K,t=f-Math.floor(f),o0=k0*n,o1=k1*n,e=s.el*100,h=S.hor;
+      for(let i=0;i<n;i++){ const v=(e-(h[o0+i]*(1-t)+h[o1+i]*t))/53+0.5; mask[i]=v<=0?0:v>=1?255:v*255; } }
+    maskTex.needsUpdate=true;
+    let lit=0; for(let i=0;i<n;i+=7) if(mask[i]>127) lit++;
+    setLegend("Live shadow · "+dateStr(S.doy)+", "+hhmm(S.tod),null,null,Math.round(lit/Math.ceil(n/7)*100)+"% of the area is in direct sun");
+  }
+  drawCharts();
+}
+function updateArc(){ const T=S.T; if(!T) return; const pts=[]; for(let m=0;m<1440;m+=10){const s=sun(S.doy,m,T.lat,T.lon,S.tz); if(s.el>-0.5) pts.push(toWorld(s.el,s.az).multiplyScalar(82));} arc.geometry.setFromPoints(pts); }
+function fillHeat(acc,mn,mx){ const d=(mx-mn)||1; for(let i=0;i<acc.length;i++) mask[i]=Math.max(0,Math.min(255,(acc[i]-mn)/d*255)); maskTex.needsUpdate=true; }
+function panelVec(tilt,az){ const b=tilt*D2R,g=az*D2R; return [Math.sin(b)*Math.sin(g),Math.sin(b)*Math.cos(g),Math.cos(b)]; }
+async function computeMap(){
+  const T=S.T; if(!T||!S.hor||S.mode==="live") return; const job=++S.job, n=T.W*T.H, h=S.hor, acc=new Float32Array(n);
+  const pass=(doy,step,wf)=>{ let add=0; for(let m=0;m<1440;m+=step){ const s=sun(doy,m+step/2,T.lat,T.lon,S.tz); if(s.el<=0) continue; const w=wf(s); if(w<=0) continue; add++;
+      const f=s.az/360*K,k0=Math.floor(f)%K,k1=(k0+1)%K,t=f-Math.floor(f),o0=k0*n,o1=k1*n,e=s.el*100;
+      for(let i=0;i<n;i++) if(e>h[o0+i]*(1-t)+h[o1+i]*t) acc[i]+=w; } return add; };
+  if(S.mode==="day"){
+    pass(S.doy,5,()=>5/60); let mx=0; for(let i=0;i<n;i++) if(acc[i]>mx) mx=acc[i];
+    fillHeat(acc,0,mx||1); setLegend("Hours of direct sun · "+dateStr(S.doy),"0 h",(mx||0).toFixed(1)+" h","Sun above the terrain horizon, clear sky");
+    return;
+  }
+  const days=[]; for(let d=5;d<=365;d+=10) days.push(d); const step=20, hkm=(T.zmin+T.zmax)/2000, pv=panelVec(S.tilt,S.paz); let diff=0;
+  const energy=S.mode==="energy";
+  for(let j=0;j<days.length;j++){
+    pass(days[j],step,s=>{ if(!energy) return step/60; const I=dni(s.el,hkm),e=s.el*D2R,a=s.az*D2R; diff+=0.1*I*(1+pv[2])/2*step/60;
+      return I*Math.max(0,pv[0]*Math.cos(e)*Math.sin(a)+pv[1]*Math.cos(e)*Math.cos(a)+pv[2]*Math.sin(e))*step/60; });
+    if(j%3===2){ $("prog").style.width=((j+1)/days.length*100)+"%"; await new Promise(r=>setTimeout(r)); if(job!==S.job) return; }
+  }
+  $("prog").style.width="0"; const k=energy?365/days.length/1000:1/days.length, add=energy?diff*k:0; let mn=Infinity,mx=-Infinity;
+  for(let i=0;i<n;i++){ acc[i]=acc[i]*k+add; if(acc[i]<mn)mn=acc[i]; if(acc[i]>mx)mx=acc[i]; }
+  fillHeat(acc,mn,mx);
+  if(energy) setLegend("Clear-sky energy on a "+S.tilt+"° panel facing "+S.paz+"° "+compass(S.paz),Math.round(mn)+"",Math.round(mx)+" kWh/m²/yr","Same panel placed at every point of the terrain");
+  else setLegend("Average hours of direct sun per day, full year",mn.toFixed(1)+" h",mx.toFixed(1)+" h","Sun above the terrain horizon, clear sky");
+}
+let mapTimer=0; const queueMap=()=>{clearTimeout(mapTimer); mapTimer=setTimeout(computeMap,120);};
+
+/* ---------- site analysis ---------- */
+function pickSite(c,r){
+  const T=S.T; c=Math.max(1,Math.min(T.W-2,c)); r=Math.max(1,Math.min(T.H-2,r)); const i=r*T.W+c, z=T.z[i];
+  const lat=T.lat+(T.H/2-r)*T.dy/110574, lon=T.lon+(c-T.W/2)*T.dx/(111320*Math.cos(T.lat*D2R));
+  const gx=(T.z[i+1]-T.z[i-1])/(2*T.dx), gn=(T.z[i-T.W]-T.z[i+T.W])/(2*T.dy), slope=Math.atan(Math.hypot(gx,gn))*R2D, asp=(Math.atan2(-gx,-gn)*R2D+360)%360;
+  S.site={c,r,i,z,lat,lon,slope,asp};
+  // sample the year at this point: every 5th day, 10-minute steps
+  const A=[], hkm=z/1000; let nd=0;
+  for(let d=3;d<=365;d+=5){ nd++; const mo=monthOf(d); for(let m=5;m<1440;m+=10){ const s=sun(d,m,T.lat,T.lon,S.tz); if(s.el<=0) continue; const e=s.el*D2R,a=s.az*D2R;
+      A.push(Math.cos(e)*Math.sin(a),Math.cos(e)*Math.cos(a),Math.sin(e),dni(s.el,hkm),s.el>horAt(i,s.az)?1:0,mo); } }
+  S.siteS={A:new Float32Array(A),nd,perMonthDays:(()=>{const q=new Array(12).fill(0);for(let d=3;d<=365;d+=5)q[monthOf(d)]++;return q;})()};
+  const hrs=d=>{let lit=0,up=0;for(let m=2.5;m<1440;m+=5){const s=sun(d,m,T.lat,T.lon,S.tz);if(s.el>0){up++;if(s.el>horAt(i,s.az))lit++;}}return (lit/12).toFixed(1)+" of "+(up/12).toFixed(1)+" h";};
+  $("sPos").textContent=lat.toFixed(5)+", "+lon.toFixed(5);
+  $("sElev").textContent=Math.round(z).toLocaleString()+" m ("+Math.round(z*3.28084).toLocaleString()+" ft)";
+  $("sSlope").textContent=slope.toFixed(0)+"°, "+(slope<1?"flat":compass(asp));
+  $("hDec").textContent=hrs(355); $("hMar").textContent=hrs(80); $("hJun").textContent=hrs(172);
+  const oy=optimize(false), ow=optimize(true); S.opt={oy,ow};
+  $("oYear").textContent=oy.tilt+"° · "+oy.az+"° "+compass(oy.az); $("oYearN").textContent=Math.round(oy.e)+" kWh/m² per year";
+  $("oWin").textContent=ow.tilt+"° · "+ow.az+"° "+compass(ow.az); $("oWinN").textContent=Math.round(ow.e)+" kWh/m² over Nov to Feb";
+  placePin(); siteEnergy(); drawCharts();
+}
+// energy in kWh/m2: winter=true restricts to Nov-Feb; shade=false ignores terrain; returns {e, months[12] kWh/m2/day}
+function yieldAt(tilt,az,winter,shade,wantMonths){
+  const {A,nd,perMonthDays}=S.siteS, p=panelVec(tilt,az), dfac=0.1*(1+p[2])/2, mon=wantMonths?new Float64Array(12):null; let e=0;
+  for(let j=0;j<A.length;j+=6){ const mo=A[j+5]; if(winter&&mo>1&&mo<10) continue; const c=p[0]*A[j]+p[1]*A[j+1]+p[2]*A[j+2];
+    const w=A[j+3]*((c>0&&(!shade||A[j+4])?c:0)+dfac); e+=w; if(mon) mon[mo]+=w; }
+  const k=(10/60)/1000; if(mon) for(let m=0;m<12;m++) mon[m]=mon[m]*k/perMonthDays[m];
+  return {e:e*k*365/nd,months:mon};
+}
+function optimize(winter){ let best={e:-1}; for(let t=0;t<=90;t+=2) for(let a=90;a<=270;a+=2){ const y=yieldAt(t,a,winter,true,false).e; if(y>best.e) best={e:y,tilt:t,az:a}; } return best; }
+function siteEnergy(){
+  if(!S.siteS) return; const a=yieldAt(S.tilt,S.paz,false,true,true), b=yieldAt(S.tilt,S.paz,false,false,true); S.mon={a:a.months,b:b.months};
+  $("eCur").textContent=Math.round(a.e).toLocaleString(); $("eCurN").textContent="kWh/m² per year at "+S.tilt+"°, "+S.paz+"° "+compass(S.paz);
+  $("eLoss").textContent=(100*(1-a.e/b.e)).toFixed(1)+"%";
+}
+function placePin(){
+  const st=S.site,T=S.T; if(!st||!mesh) return; pin.visible=true;
+  pin.position.set((st.c/(T.W-1)-0.5)*T.W*T.dx*SC,yOf(st.z),(st.r/(T.H-1)-0.5)*T.H*T.dy*SC);
+  const p=panelVec(S.tilt,S.paz); panel.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),new THREE.Vector3(p[0],p[2],-p[1]).normalize());
+}
+
+/* ---------- 2D charts ---------- */
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function prep(cv){ const w=cv.clientWidth||300,h=+cv.getAttribute("height"),dpr=window.devicePixelRatio||1; if(cv.width!==Math.round(w*dpr)){cv.width=Math.round(w*dpr);cv.style.height=h+"px";} cv.height=Math.round(h*dpr); const g=cv.getContext("2d"); g.setTransform(dpr,0,0,dpr,0,0); g.font="11px IBM Plex Mono, monospace"; return [g,w,h]; }
+function drawCharts(){
+  const T=S.T,st=S.site; if(!T||!st||!S.hor) return;
+  let [g,w,h]=prep($("horC")); const L=30,Rr=8,Tp=8,B=20,A0=45,A1=315,E1=80, X=a=>L+(a-A0)/(A1-A0)*(w-L-Rr), Y=e=>h-B-e/E1*(h-B-Tp);
+  g.clearRect(0,0,w,h); g.strokeStyle=css("--line"); g.fillStyle=css("--muted"); g.lineWidth=1;
+  for(const e of [0,20,40,60,80]){ g.beginPath();g.moveTo(L,Y(e));g.lineTo(w-Rr,Y(e));g.stroke(); g.textAlign="right";g.fillText(e+"°",L-4,Y(e)+4); }
+  g.textAlign="center"; for(const [a,t] of [[90,"E 90°"],[135,"SE"],[180,"S 180°"],[225,"SW"],[270,"W 270°"]]){ g.beginPath();g.moveTo(X(a),Y(0));g.lineTo(X(a),Y(0)+4);g.stroke(); g.fillText(t,X(a),h-5); }
+  g.save(); g.beginPath(); g.rect(L,Tp,w-L-Rr,h-B-Tp); g.clip();
+  g.beginPath(); g.moveTo(X(A0),Y(0)); for(let a=A0;a<=A1;a+=1) g.lineTo(X(a),Y(Math.min(E1,horAt(st.i,a)))); g.lineTo(X(A1),Y(0)); g.closePath(); g.fillStyle=css("--muted"); g.globalAlpha=0.45; g.fill(); g.globalAlpha=1;
+  const path=(d,col,lw)=>{ g.beginPath(); let on=false; for(let m=0;m<1440;m+=6){ const s=sun(d,m,T.lat,T.lon,S.tz); if(s.el<0){on=false;continue;} if(on) g.lineTo(X(s.az),Y(s.el)); else g.moveTo(X(s.az),Y(s.el)); on=true; } g.strokeStyle=col; g.lineWidth=lw; g.stroke(); };
+  path(355,css("--cold"),1.5); path(80,css("--muted"),1.5); path(172,css("--accent"),1.5); path(S.doy,css("--ink"),2.2);
+  const s=sun(S.doy,S.tod,T.lat,T.lon,S.tz); if(s.el>0){ g.beginPath(); g.arc(X(s.az),Y(s.el),4.5,0,7); g.fillStyle=s.el>horAt(st.i,s.az)?"#ffc24a":css("--muted"); g.fill(); g.strokeStyle=css("--ink"); g.lineWidth=1.2; g.stroke(); }
+  g.restore();
+  if(!S.mon) return;
+  [g,w,h]=prep($("monC")); g.clearRect(0,0,w,h); const mx=Math.max(...S.mon.b,0.1), top=Math.ceil(mx), bw=(w-L-Rr)/12, Y2=v=>h-B-v/top*(h-B-Tp);
+  g.strokeStyle=css("--line"); g.fillStyle=css("--muted"); g.lineWidth=1;
+  for(const v of [0,top/2,top]){ g.beginPath();g.moveTo(L,Y2(v));g.lineTo(w-Rr,Y2(v));g.stroke(); g.textAlign="right";g.fillText(String(v),L-4,Y2(v)+4); }
+  for(let m=0;m<12;m++){ const x=L+m*bw+2; g.fillStyle=css("--line"); g.fillRect(x,Y2(S.mon.b[m]),bw-4,Y2(0)-Y2(S.mon.b[m])); g.fillStyle=css("--accent"); g.fillRect(x,Y2(S.mon.a[m]),bw-4,Y2(0)-Y2(S.mon.a[m])); g.fillStyle=css("--muted"); g.textAlign="center"; g.fillText(MON[m][0],x+bw/2-2,h-5); }
+}
+
+/* ---------- wiring ---------- */
+function status(msg,warn){ const e=$("status"); e.textContent=msg; e.className="status"+(warn?" warn":""); }
+async function useTerrain(T){
+  S.job++; S.T=T; S.hor=null; S.site=null; S.siteS=null; S.mon=null; S.tz=Math.round(T.lon/15);
+  $("tzL").textContent="(UTC"+(S.tz<0?"−":"+")+Math.abs(S.tz)+", standard)";
+  $("tag").textContent=T.name+" · "+(T.W*T.dx/1000).toFixed(1)+" × "+(T.H*T.dy/1000).toFixed(1)+" km · "+Math.round(T.zmin).toLocaleString()+"–"+Math.round(T.zmax).toLocaleString()+" m"; $("tag").classList.toggle("sample",T.sample);
+  buildMesh(); updateArc(); sizeR();
+  setLegend("Tracing terrain horizons…",null,null,"Each cell looks out in "+K+" directions");
+  S.hor=await computeHorizon(T,p=>{$("prog").style.width=(p*100)+"%";}); $("prog").style.width="0";
+  // start at the sunniest winter-solstice cell near the middle so the report is populated
+  pickSite(Math.round(T.W/2),Math.round(T.H/2)); updateSun(); if(S.mode!=="live") computeMap();
+}
+async function loadLive(){
+  const lat=+$("lat").value, lon=+$("lon").value, ext=+$("ext").value, N=+$("res").value;
+  if(!(lat>-15&&lat<72&&lon>-180&&lon<180)){ status("Enter a latitude and longitude inside the US.",true); return false; }
+  status("Requesting "+N+"×"+N+" elevation grid from USGS 3DEP…");
+  try{ const T=await fetch3DEP(lat,lon,ext,N); await useTerrain(T); status("Loaded USGS 3DEP elevation, "+(ext/N).toFixed(1)+" m cells."); return true; }
+  catch(e){ status(/Failed to fetch|NetworkError|Load failed/i.test(e.message)?"This page could not reach the USGS server. Hosted previews block outside requests: download this page and open the file in your browser, or open a GeoTIFF DEM above.":"USGS load failed: "+e.message,true); return false; }
+}
+PRESETS.forEach((p,i)=>{const o=document.createElement("option");o.value=i;o.textContent=p[0];$("preset").appendChild(o);});
+$("preset").onchange=()=>{const p=PRESETS[+$("preset").value]; if(p[1]!==null){$("lat").value=p[1];$("lon").value=p[2];}};
+$("lat").oninput=$("lon").oninput=()=>{$("preset").value=PRESETS.length-1;};
+const cellL=()=>{$("cellsz").textContent=(+$("ext").value/+$("res").value).toFixed(1)+" m";}; $("ext").onchange=$("res").onchange=cellL; cellL();
+$("load").onclick=loadLive;
+$("demo").onclick=async()=>{ await useTerrain(synthTerrain(+$("res").value)); status("Showing synthetic sample terrain, not real elevation."); };
+$("file").onchange=async e=>{ const f=e.target.files[0]; if(!f) return; status("Reading "+f.name+"…");
+  try{ const T=await loadGeoTIFF(f,+$("res").value); await useTerrain(T); status("Loaded "+f.name+", resampled to "+T.dx.toFixed(1)+" m cells."+(T.note||""),!!T.note); }
+  catch(err){ status("Could not read that file as a GeoTIFF elevation model: "+err.message,true); } };
+function setDoy(d){ S.doy=d; $("doy").value=d; $("dateL").textContent=dateStr(d); updateArc(); updateSun(); if(S.mode==="day") queueMap(); }
+$("doy").oninput=e=>setDoy(+e.target.value);
+document.querySelectorAll("[data-doy]").forEach(b=>b.onclick=()=>setDoy(+b.dataset.doy));
+function setTod(m){ S.tod=m; $("tod").value=m; $("timeL").textContent=hhmm(m); updateSun(); }
+$("tod").oninput=e=>setTod(+e.target.value);
+$("play").onclick=()=>{ S.playing=!S.playing; $("play").textContent=S.playing?"Pause":"Play day"; if(S.playing&&S.mode!=="live") setMode("live"); };
+function setMode(m){ S.mode=m; document.querySelectorAll("#modes .btn").forEach(b=>b.setAttribute("aria-pressed",b.dataset.mode===m)); uni.mode.value=m==="live"?0:1; if(m==="live"){S.job++;$("prog").style.width="0";updateSun();} else { S.playing=false; $("play").textContent="Play day"; computeMap(); } }
+document.querySelectorAll("#modes .btn").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
+$("exag").oninput=e=>{ S.exag=+e.target.value; $("exL").textContent=S.exag.toFixed(1)+"×"; if(mesh) reExag(); };
+function setPanel(t,a){ S.tilt=t; S.paz=a; $("tilt").value=t; $("paz").value=a; $("tiltL").textContent=t+"°"; $("pazL").textContent=a+"° "+compass(a); placePin(); siteEnergy(); drawCharts(); if(S.mode==="energy") queueMap(); }
+$("tilt").oninput=e=>setPanel(+e.target.value,S.paz); $("paz").oninput=e=>setPanel(S.tilt,+e.target.value);
+$("useYear").onclick=()=>{ if(S.opt) setPanel(S.opt.oy.tilt,S.opt.oy.az); }; $("useWin").onclick=()=>{ if(S.opt) setPanel(S.opt.ow.tilt,S.opt.ow.az); };
+// click (not drag) picks a site
+let down=null; const ray=new THREE.Raycaster();
+canvas.addEventListener("pointerdown",e=>{down=[e.clientX,e.clientY];});
+canvas.addEventListener("pointerup",e=>{ if(!down||!mesh||!S.hor||Math.hypot(e.clientX-down[0],e.clientY-down[1])>5) return; const b=canvas.getBoundingClientRect();
+  ray.setFromCamera({x:(e.clientX-b.left)/b.width*2-1,y:-((e.clientY-b.top)/b.height)*2+1},cam); const hit=ray.intersectObject(mesh)[0];
+  if(hit&&hit.uv) pickSite(Math.round(hit.uv.x*(S.T.W-1)),Math.round(hit.uv.y*(S.T.H-1))); });
+window.addEventListener("resize",drawCharts);
+
+let last=0;
+function frame(t){
+  requestAnimationFrame(frame);
+  if(S.playing&&S.hor&&t-last>40){ last=t; let m=S.tod+5; const s=sun(S.doy,m,S.T.lat,S.T.lon,S.tz); if(m>=1435||(s.el<-3&&m>720)){ m=0; while(m<720&&sun(S.doy,m,S.T.lat,S.T.lon,S.tz).el<-3) m+=5; } setTod(m); }
+  ctl.update(); renderer.render(scene,cam);
+}
+themeR(); sizeR(); setPanel(38,180); $("dateL").textContent=dateStr(S.doy); $("timeL").textContent=hhmm(S.tod);
+requestAnimationFrame(frame);
+(async()=>{ const ok=await loadLive(); if(!ok){ const keep=$("status").textContent; await useTerrain(synthTerrain(+$("res").value)); status(keep+" Showing synthetic sample terrain until then.",true); } })();
+window.__solar={S,sun,synthTerrain,fetch3DEP};
+})();
+</script>
+</body>
+</html>

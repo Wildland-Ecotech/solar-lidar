@@ -49,11 +49,17 @@
     return texture;
   })();
 
+  // Stand-in for the imagery texture until imagery is loaded: one gray pixel.
+  const blankImageryTexture = makeDataTexture(new Uint8Array([128, 128, 128]), 1, 1, THREE.RGBFormat);
+
   /** Shader inputs. The mask holds the lit mask in live view and the map values otherwise. */
   const uniforms = {
     maskTexture: { value: null },
     normalTexture: { value: null },
     rampTexture: { value: rampTexture },
+    imageryTexture: { value: blankImageryTexture },
+    imageryVisible: { value: 0 },                       // 1 = aerial imagery replaces the drawn ground color
+    imageryFade: { value: 0 },                          // 0 = full color, 1 = gray and dim
     mapMode: { value: 0 },                              // 0 = live shadow, 1 = heat map
     sunDirection: { value: new THREE.Vector3(0, 1, 0) },
     sunElevation: { value: 30 },                        // degrees
@@ -71,10 +77,10 @@
     }`;
 
   const FRAGMENT_SHADER = `
-    uniform sampler2D maskTexture, normalTexture, rampTexture;
+    uniform sampler2D maskTexture, normalTexture, rampTexture, imageryTexture;
     uniform int mapMode;
     uniform vec3 sunDirection;
-    uniform float sunElevation, exaggeration;
+    uniform float sunElevation, exaggeration, imageryVisible, imageryFade;
     varying vec2 vUv;
     varying float vHeight;
 
@@ -89,6 +95,13 @@
       vec3 ground = mix(vec3(0.36, 0.44, 0.34), vec3(0.62, 0.57, 0.50), smoothstep(0.15, 0.6, vHeight));
       ground = mix(ground, vec3(0.95, 0.96, 0.98), smoothstep(0.62, 0.95, vHeight) * (1.0 - smoothstep(0.25, 0.55, slope)));
       ground = mix(ground, vec3(0.45, 0.42, 0.40), smoothstep(0.3, 0.7, slope) * 0.6);
+
+      // Aerial imagery replaces the drawn ground color; the fade control grays and dims it.
+      if (imageryVisible > 0.5) {
+        vec3 photo = texture2D(imageryTexture, vUv).rgb;
+        float gray = dot(photo, vec3(0.299, 0.587, 0.114));
+        ground = mix(photo, vec3(gray), imageryFade) * (1.0 - 0.4 * imageryFade);
+      }
 
       vec3 color;
       if (mapMode == 0) {
@@ -116,6 +129,7 @@
   let terrainMesh = null;
   let maskTexture = null;
   let normalTexture = null;
+  let imageryTexture = null;
   let worldUnitsPerMeter = 1;
 
   /* ---------- markers ---------- */
@@ -205,6 +219,51 @@
     }
     maskTexture = makeDataTexture(data, columns, rows, THREE.LuminanceFormat);
     uniforms.maskTexture.value = maskTexture;
+  }
+
+  /* ---------- aerial imagery ---------- */
+
+  /**
+   * Drape a stitched aerial image over the terrain.
+   * @param {HTMLCanvasElement} imageCanvas covers exactly the terrain square, top row = north
+   */
+  function setImagery(imageCanvas) {
+    if (imageryTexture) {
+      imageryTexture.dispose();
+    }
+    imageryTexture = new THREE.CanvasTexture(imageCanvas);
+    imageryTexture.flipY = false; // keep row 0 at the north edge, like the elevation grid
+    const isPowerOfTwo = function (size) {
+      return (size & (size - 1)) === 0;
+    };
+    // Mipmaps keep distant imagery from shimmering; older WebGL needs power-of-two sizes for them.
+    const useMipmaps = renderer.capabilities.isWebGL2 || (isPowerOfTwo(imageCanvas.width) && isPowerOfTwo(imageCanvas.height));
+    imageryTexture.generateMipmaps = useMipmaps;
+    imageryTexture.minFilter = useMipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+    imageryTexture.magFilter = THREE.LinearFilter;
+    imageryTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    imageryTexture.needsUpdate = true;
+    uniforms.imageryTexture.value = imageryTexture;
+  }
+
+  /** Remove the aerial image, for a change of terrain. */
+  function clearImagery() {
+    if (imageryTexture) {
+      imageryTexture.dispose();
+      imageryTexture = null;
+    }
+    uniforms.imageryTexture.value = blankImageryTexture;
+    uniforms.imageryVisible.value = 0;
+  }
+
+  /**
+   * Show or hide the loaded imagery and set its fade.
+   * @param {boolean} visible
+   * @param {number} fade 0 (full color) to 1 (gray and dim)
+   */
+  function setImageryDisplay(visible, fade) {
+    uniforms.imageryVisible.value = visible && imageryTexture ? 1 : 0;
+    uniforms.imageryFade.value = fade;
   }
 
   /** Build the mesh, normal map and resolution pyramid for state.terrain. */
@@ -434,6 +493,9 @@
     applyTheme: applyTheme,
     buildTerrain: buildTerrain,
     setMask: setMask,
+    setImagery: setImagery,
+    clearImagery: clearImagery,
+    setImageryDisplay: setImageryDisplay,
     cellSizeAtLevel: cellSizeAtLevel,
     setSun: setSun,
     setSunPath: setSunPath,

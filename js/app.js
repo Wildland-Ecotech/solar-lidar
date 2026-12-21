@@ -17,6 +17,7 @@
     ["Big Sky, MT", 45.2847, -111.4010],
     ["Jackson Hole (Teton Village), WY", 43.5875, -110.8279],
     ["Alta, UT", 40.5884, -111.6386],
+    ["Central Park, New York, NY", 40.7812, -73.9665],
     ["Custom coordinates", null, null]
   ];
 
@@ -48,6 +49,7 @@
     byId("terrainTag").classList.toggle("sample", terrain.isSample);
 
     app.scene.buildTerrain();
+    app.imagery.onTerrain(terrain);
     app.layers.updateSunPath();
     app.scene.resize();
     await app.layers.startWorker(terrain);
@@ -106,6 +108,8 @@
       }
     };
     activeDownload = job;
+    state.downloadingTerrain = true;
+    app.imagery.cancel(); // elevation and imagery share the request queue
     byId("loadButton").textContent = "Cancel download";
     app.usgs.applyPace(paceMs);
     storage.lastFailure = "";
@@ -159,6 +163,7 @@
       return false;
     } finally {
       activeDownload = null;
+      state.downloadingTerrain = false;
       byId("loadButton").textContent = "Load USGS 3DEP elevation";
     }
   }
@@ -223,9 +228,21 @@
     if (hasOption(byId("requestPace"), saved.pace)) {
       byId("requestPace").value = saved.pace;
     }
+    if (typeof saved.imgOn === "boolean") {
+      byId("imageryVisible").checked = saved.imgOn;
+    }
+    if (isFinite(parseFloat(saved.imgFade))) {
+      byId("imageryFade").value = saved.imgFade;
+    }
+    // Coordinates that differ from the saved menu entry were typed by hand.
+    const preset = PRESETS[+byId("preset").value];
+    if (preset[1] !== null && (+byId("lat").value !== preset[1] || +byId("lon").value !== preset[2])) {
+      byId("preset").value = PRESETS.length - 1;
+    }
   }
   restoreSettings();
   updateGridSummary();
+  app.imagery.applyDisplay();
 
   // The load button doubles as the cancel button while a download runs.
   byId("loadButton").onclick = function () {

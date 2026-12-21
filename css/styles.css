@@ -201,6 +201,19 @@ input[type=range] {
   border-color: var(--ink);
 }
 
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A checkbox with its label on one line */
+.checkbox-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+
 /* One line with a label on the left and its current value on the right */
 .readout-row {
   display: flex;

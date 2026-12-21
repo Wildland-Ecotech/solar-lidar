@@ -78,6 +78,20 @@
       <div class="status" id="status" role="status">Starting…</div>
     </section>
 
+    <!-- Aerial imagery: USGS NAIP photos draped on the terrain -->
+    <section class="control-group" aria-labelledby="h-imagery">
+      <h2 id="h-imagery">Aerial imagery</h2>
+      <div class="readout-row"><span>Image</span><b id="imageryPlan">–</b></div>
+      <button class="btn" id="imageryLoadButton" type="button">Load USGS NAIP aerial imagery</button>
+      <button class="btn" id="imageryReloadButton" type="button" hidden>Download imagery again from USGS</button>
+      <label class="checkbox-row" for="imageryVisible">
+        <input id="imageryVisible" type="checkbox" checked> Show imagery in Live shadow view
+      </label>
+      <div class="readout-row"><span>Imagery fade</span><b id="imageryFadeLabel">0%</b></div>
+      <input id="imageryFade" type="range" min="0" max="80" step="5" value="0" aria-label="Imagery fade">
+      <div class="status" id="imageryStatus" role="status">No imagery loaded.</div>
+    </section>
+
     <!-- Sun: day of year and time of day -->
     <section class="control-group" aria-labelledby="h-sun">
       <h2 id="h-sun">Sun</h2>
@@ -216,6 +230,7 @@
 <script src="js/map-layers.js"></script>      <!-- live shadow and heat maps -->
 <script src="js/site-analysis.js"></script>   <!-- horizon, yield, best tilt -->
 <script src="js/charts.js"></script>          <!-- horizon and monthly charts -->
+<script src="js/imagery.js"></script>         <!-- aerial imagery layer -->
 <script src="js/app.js"></script>             <!-- controls, loading flow, startup -->
 </body>
 </html>

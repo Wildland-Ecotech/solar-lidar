@@ -84,6 +84,9 @@
       <div class="readout-row"><span>Image</span><b id="imageryPlan">–</b></div>
       <button class="btn" id="imageryLoadButton" type="button">Load USGS NAIP aerial imagery</button>
       <button class="btn" id="imageryReloadButton" type="button" hidden>Download imagery again from USGS</button>
+      <div class="progress-track" id="imageryProgress" role="progressbar" aria-label="Imagery download" aria-valuemin="0" aria-valuemax="100" hidden>
+        <div class="progress-fill" id="imageryProgressFill"></div>
+      </div>
       <label class="checkbox-row" for="imageryVisible">
         <input id="imageryVisible" type="checkbox" checked> Show imagery in Live shadow view
       </label>

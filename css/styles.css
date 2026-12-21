@@ -206,6 +206,22 @@ input[type=range] {
   cursor: default;
 }
 
+/* Progress bar inside a control group, shown while a download runs */
+.progress-track {
+  height: 8px;
+  margin-top: 8px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 4px;
+  background: var(--accent);
+  transition: width .2s;
+}
+
 /* A checkbox with its label on one line */
 .checkbox-row {
   display: flex;

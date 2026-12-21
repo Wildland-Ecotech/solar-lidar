@@ -142,9 +142,27 @@
     byId("imageryFadeLabel").textContent = byId("imageryFade").value + "%";
   }
 
+  // The bar is never empty while a download runs, so a slow first tile still shows activity.
+  const SMALLEST_PROGRESS_PERCENT = 4;
+
+  /**
+   * Show download progress in the imagery section and along the top of the terrain view.
+   * @param {number} tilesDone
+   * @param {number} tileCount
+   */
+  function setProgress(tilesDone, tileCount) {
+    const percent = Math.max(SMALLEST_PROGRESS_PERCENT, tilesDone / tileCount * 100);
+    byId("imageryProgress").hidden = false;
+    byId("imageryProgress").setAttribute("aria-valuenow", Math.round(percent));
+    byId("imageryProgressFill").style.width = percent + "%";
+    byId("progressBar").style.width = percent + "%";
+  }
+
   function setBusy(busy) {
     byId("imageryLoadButton").textContent = busy ? "Cancel imagery download" : "Load USGS NAIP aerial imagery";
     if (!busy) {
+      byId("imageryProgress").hidden = true;
+      byId("imageryProgressFill").style.width = "0";
       byId("progressBar").style.width = "0";
     }
   }
@@ -232,7 +250,7 @@
         setStatus(options.savedOnly
           ? "Opening saved imagery…"
           : "Downloading USGS NAIP imagery tile " + (job.tilesDone + 1) + " of " + tiles.length + "…");
-        byId("progressBar").style.width = (job.tilesDone / tiles.length * 100) + "%";
+        setProgress(job.tilesDone, tiles.length);
         const picture = await fetchTilePicture(tile, plan.tilePixels, job);
         if (job.abortController.signal.aborted) {
           throw app.abortError();
@@ -246,6 +264,7 @@
           picture.close();
         }
         job.tilesDone++;
+        setProgress(job.tilesDone, tiles.length);
       }
       if (state.terrain !== terrain) {
         return false;

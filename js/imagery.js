@@ -10,7 +10,9 @@
   const FEET_PER_METER = 3.28084;
   const IMAGERY_SERVICE = "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage";
   const NATIVE_RESOLUTION_M = 0.6; // ground size of one NAIP pixel
-  const TILE_PIXELS = 1024;        // side of one request
+  // Side of one request. The service accepts up to 4,000 pixels; 2,048 keeps each
+  // reply a few megabytes and covers the largest image in four requests.
+  const TILE_PIXELS = 2048;
   const EARTH_RADIUS_M = 6378137;  // Web Mercator sphere
 
   /** The imagery download in progress, or null. */
@@ -172,7 +174,7 @@
     return !!(terrain && terrain.tileCount);
   }
 
-  /** Show the image the current terrain would get, e.g. "2,048² · 4 tiles · 0.49 m". */
+  /** Show the image the current terrain would get, e.g. "4,096² · 4 tiles · 0.49 m". */
   function updatePlanSummary(terrain) {
     if (!supportsImagery(terrain)) {
       byId("imageryPlan").textContent = "–";

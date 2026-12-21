@@ -95,6 +95,23 @@
       <div class="status" id="imageryStatus" role="status">No imagery loaded.</div>
     </section>
 
+    <!-- Image overlay: a picture of the user's own, pinned to the terrain by two landmarks -->
+    <section class="control-group" aria-labelledby="h-overlay">
+      <h2 id="h-overlay">Image overlay</h2>
+      <div class="file-drop">
+        <label for="overlayFile">Open a screenshot or map image (north up, straight down):</label><br>
+        <input id="overlayFile" type="file" accept="image/png,image/jpeg,image/webp">
+      </div>
+      <button class="btn" id="overlayAlignButton" type="button" disabled>Align overlay to the terrain</button>
+      <button class="btn" id="overlayRemoveButton" type="button" hidden>Remove overlay</button>
+      <label class="checkbox-row" for="overlayVisible">
+        <input id="overlayVisible" type="checkbox" checked> Show overlay in Live shadow view
+      </label>
+      <div class="readout-row"><span>Overlay opacity</span><b id="overlayOpacityLabel">100%</b></div>
+      <input id="overlayOpacity" type="range" min="10" max="100" step="5" value="100" aria-label="Overlay opacity">
+      <div class="status" id="overlayStatus" role="status">No overlay image.</div>
+    </section>
+
     <!-- Sun: day of year and time of day -->
     <section class="control-group" aria-labelledby="h-sun">
       <h2 id="h-sun">Sun</h2>
@@ -142,6 +159,16 @@
     <canvas id="terrainCanvas" aria-label="3D terrain with sun and shadow"></canvas>
     <div id="progressBar"></div>
     <div class="overlay-card terrain-tag" id="terrainTag">Loading terrain…</div>
+    <!-- Overlay alignment: the picture on the right, the terrain seen from above on the left -->
+    <div class="overlay-card align-panel" id="alignPanel" hidden>
+      <div id="alignStep" role="status"></div>
+      <canvas id="alignImage" aria-label="Overlay picture. Drag to move, scroll to zoom, click to mark a landmark."></canvas>
+      <div class="field-row">
+        <button class="btn primary" id="alignSaveButton" type="button" disabled>Save alignment</button>
+        <button class="btn" id="alignRestartButton" type="button">Start over</button>
+        <button class="btn" id="alignCancelButton" type="button">Cancel</button>
+      </div>
+    </div>
     <div class="map-overlay">
       <div class="overlay-card" id="legend">
         <div id="legendTitle">Live shadow</div>
@@ -234,6 +261,7 @@
 <script src="js/site-analysis.js"></script>   <!-- horizon, yield, best tilt -->
 <script src="js/charts.js"></script>          <!-- horizon and monthly charts -->
 <script src="js/imagery.js"></script>         <!-- aerial imagery layer -->
+<script src="js/overlay.js"></script>         <!-- image overlay and its alignment -->
 <script src="js/app.js"></script>             <!-- controls, loading flow, startup -->
 </body>
 </html>

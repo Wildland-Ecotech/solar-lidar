@@ -318,6 +318,37 @@ input[type=range] {
   background: linear-gradient(90deg,#1b1f4a,#5b2a86,#b5367a,#f0703a,#fbd45c,#fffbe0);
 }
 
+/* Overlay alignment panel: covers the right side of the terrain view */
+.align-panel {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: 46%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: none;
+}
+/* Room for the longest step text, so the picture does not jump between steps */
+#alignStep {
+  min-height: 4.4em;
+}
+.align-panel canvas {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border-radius: 4px;
+  background: #1b1f1e;
+  cursor: crosshair;
+  touch-action: none;
+}
+.align-panel .btn {
+  margin-top: 0;
+  width: auto;
+  flex: 1;
+}
+
 /* Thin progress bar along the top edge of the terrain view */
 #progressBar {
   position: absolute;
@@ -345,6 +376,11 @@ input[type=range] {
 
 /* Phones: one column, terrain first */
 @media (max-width: 700px) {
+  .align-panel {
+    top: 50%;
+    left: 16px;
+    width: auto;
+  }
   html,
   body {
     height: auto;

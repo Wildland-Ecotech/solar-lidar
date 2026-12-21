@@ -50,6 +50,7 @@
 
     app.scene.buildTerrain();
     app.imagery.onTerrain(terrain);
+    app.overlay.onTerrain(terrain);
     app.layers.updateSunPath();
     app.scene.resize();
     await app.layers.startWorker(terrain);
@@ -234,6 +235,12 @@
     if (isFinite(parseFloat(saved.imgFade))) {
       byId("imageryFade").value = saved.imgFade;
     }
+    if (typeof saved.overlayOn === "boolean") {
+      byId("overlayVisible").checked = saved.overlayOn;
+    }
+    if (isFinite(parseFloat(saved.overlayOpacity))) {
+      byId("overlayOpacity").value = saved.overlayOpacity;
+    }
     // Coordinates that differ from the saved menu entry were typed by hand.
     const preset = PRESETS[+byId("preset").value];
     if (preset[1] !== null && (+byId("lat").value !== preset[1] || +byId("lon").value !== preset[2])) {
@@ -243,6 +250,7 @@
   restoreSettings();
   updateGridSummary();
   app.imagery.applyDisplay();
+  app.overlay.applyDisplay();
 
   // The load button doubles as the cancel button while a download runs.
   byId("loadButton").onclick = function () {
@@ -398,6 +406,9 @@
   app.scene.canvas.addEventListener("pointerup", function (event) {
     if (!pointerDownAt || !state.ready || Math.hypot(event.clientX - pointerDownAt[0], event.clientY - pointerDownAt[1]) > 5) {
       return;
+    }
+    if (state.aligningOverlay) {
+      return; // the click marks a landmark, see overlay.js
     }
     const cell = app.scene.pickCell(event.clientX, event.clientY);
     if (cell) {

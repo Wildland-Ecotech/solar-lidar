@@ -8,8 +8,10 @@
   // "meta" and "tmeta" hold the save time of each entry.
   const ELEVATION_DATABASE = { name: "terrain-solar-study", version: 3, stores: ["terrain", "meta", "tiles", "tmeta"] };
   // Imagery lives in its own database, so the elevation database keeps its version
-  // and stays readable by older copies of the page. "imeta" holds the save times.
-  const IMAGERY_DATABASE = { name: "terrain-solar-study-imagery", version: 1, stores: ["itiles", "imeta"] };
+  // and stays readable by older copies of the page. "itiles" holds USGS imagery
+  // tiles, "imeta" their save times, and "overlay" the user's overlay picture.
+  const IMAGERY_DATABASE = { name: "terrain-solar-study-imagery", version: 2, stores: ["itiles", "imeta", "overlay"] };
+  const OVERLAY_KEY = "current"; // one overlay at a time
   const MAX_SAVED_AREAS = 6;
   const MAX_SAVED_TILES = 200;
   const MAX_SAVED_IMAGERY_TILES = 200;
@@ -42,7 +44,9 @@
         cell: byId("cellSize").value,
         pace: byId("requestPace").value,
         imgOn: byId("imageryVisible").checked,
-        imgFade: byId("imageryFade").value
+        imgFade: byId("imageryFade").value,
+        overlayOn: byId("overlayVisible").checked,
+        overlayOpacity: byId("overlayOpacity").value
       }));
     } catch (error) {
       // Storage refused (private window, quota): the page works without saved settings.
@@ -299,6 +303,45 @@
       return counts.every(function (count) { return count > 0; });
     } catch (error) {
       return false;
+    }
+  };
+
+  /* ---------- saved overlay picture ---------- */
+
+  /**
+   * The saved overlay, or null. Fields: name, type and bytes of the picture file,
+   * and points: two landmarks as { imageX, imageY, latitude, longitude }, or null
+   * before the picture is aligned.
+   */
+  storage.loadOverlay = function () {
+    return loadEntry(IMAGERY_DATABASE, "overlay", OVERLAY_KEY);
+  };
+
+  /** Save or replace the overlay. Returns true when saved. */
+  storage.saveOverlay = async function (overlay) {
+    try {
+      const database = await openDatabase(IMAGERY_DATABASE);
+      const transaction = database.transaction("overlay", "readwrite");
+      transaction.objectStore("overlay").put(overlay, OVERLAY_KEY);
+      await transactionDone(transaction);
+      database.close();
+      return true;
+    } catch (error) {
+      storage.lastFailure = error.message || String(error);
+      return false;
+    }
+  };
+
+  /** Delete the saved overlay. */
+  storage.deleteOverlay = async function () {
+    try {
+      const database = await openDatabase(IMAGERY_DATABASE);
+      const transaction = database.transaction("overlay", "readwrite");
+      transaction.objectStore("overlay").delete(OVERLAY_KEY);
+      await transactionDone(transaction);
+      database.close();
+    } catch (error) {
+      // Nothing saved, or storage unavailable: nothing to delete.
     }
   };
 

@@ -60,6 +60,11 @@
     imageryTexture: { value: blankImageryTexture },
     imageryVisible: { value: 0 },                       // 1 = aerial imagery replaces the drawn ground color
     imageryFade: { value: 0 },                          // 0 = full color, 1 = gray and dim
+    overlayTexture: { value: blankImageryTexture },
+    overlayOpacity: { value: 0 },                       // 0 = no overlay
+    overlayRowU: { value: new THREE.Vector3(1, 0, 0) }, // terrain uv -> overlay image uv, see setOverlayPlacement
+    overlayRowV: { value: new THREE.Vector3(0, 1, 0) },
+    flatLight: { value: 0 },                            // 1 = plain ground colors, no sun or shadow
     mapMode: { value: 0 },                              // 0 = live shadow, 1 = heat map
     sunDirection: { value: new THREE.Vector3(0, 1, 0) },
     sunElevation: { value: 30 },                        // degrees
@@ -77,10 +82,10 @@
     }`;
 
   const FRAGMENT_SHADER = `
-    uniform sampler2D maskTexture, normalTexture, rampTexture, imageryTexture;
+    uniform sampler2D maskTexture, normalTexture, rampTexture, imageryTexture, overlayTexture;
     uniform int mapMode;
-    uniform vec3 sunDirection;
-    uniform float sunElevation, exaggeration, imageryVisible, imageryFade;
+    uniform vec3 sunDirection, overlayRowU, overlayRowV;
+    uniform float sunElevation, exaggeration, imageryVisible, imageryFade, overlayOpacity, flatLight;
     varying vec2 vUv;
     varying float vHeight;
 
@@ -103,8 +108,19 @@
         ground = mix(photo, vec3(gray), imageryFade) * (1.0 - 0.4 * imageryFade);
       }
 
+      // Image overlay: a user-supplied picture pinned to the ground, drawn where it covers the terrain.
+      if (overlayOpacity > 0.0) {
+        vec2 overlayUv = vec2(dot(overlayRowU, vec3(vUv, 1.0)), dot(overlayRowV, vec3(vUv, 1.0)));
+        if (overlayUv.x >= 0.0 && overlayUv.x <= 1.0 && overlayUv.y >= 0.0 && overlayUv.y <= 1.0) {
+          ground = mix(ground, texture2D(overlayTexture, overlayUv).rgb, overlayOpacity);
+        }
+      }
+
       vec3 color;
-      if (mapMode == 0) {
+      if (flatLight > 0.5) {
+        // Overlay alignment: plain colors, so landmarks are not hidden by shadow or night.
+        color = ground;
+      } else if (mapMode == 0) {
         // Live shadow: sky light everywhere, sunlight where the mask says the cell is lit.
         float daylight = smoothstep(-4.0, 2.0, sunElevation);
         float facingSun = max(dot(normal, sunDirection), 0.0);
@@ -130,6 +146,7 @@
   let maskTexture = null;
   let normalTexture = null;
   let imageryTexture = null;
+  let overlayTexture = null;
   let worldUnitsPerMeter = 1;
 
   /* ---------- markers ---------- */
@@ -264,6 +281,145 @@
   function setImageryDisplay(visible, fade) {
     uniforms.imageryVisible.value = visible && imageryTexture ? 1 : 0;
     uniforms.imageryFade.value = fade;
+  }
+
+  /* ---------- image overlay ---------- */
+
+  /**
+   * Set the overlay picture.
+   * @param {HTMLCanvasElement} imageCanvas top row = top of the picture
+   */
+  function setOverlayImage(imageCanvas) {
+    if (overlayTexture) {
+      overlayTexture.dispose();
+    }
+    overlayTexture = new THREE.CanvasTexture(imageCanvas);
+    overlayTexture.flipY = false;
+    overlayTexture.generateMipmaps = false;
+    overlayTexture.minFilter = overlayTexture.magFilter = THREE.LinearFilter;
+    overlayTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    overlayTexture.needsUpdate = true;
+    uniforms.overlayTexture.value = overlayTexture;
+  }
+
+  function clearOverlayImage() {
+    if (overlayTexture) {
+      overlayTexture.dispose();
+      overlayTexture = null;
+    }
+    uniforms.overlayTexture.value = blankImageryTexture;
+    uniforms.overlayOpacity.value = 0;
+  }
+
+  /**
+   * Place the overlay on the terrain.
+   * Each row turns a terrain texture coordinate (u, v) into one overlay image
+   * coordinate: imageU = rowU[0] * u + rowU[1] * v + rowU[2], and the same for V.
+   * @param {number[]|null} rowU
+   * @param {number[]|null} rowV
+   * @param {number} opacity 0 hides the overlay
+   */
+  function setOverlayPlacement(rowU, rowV, opacity) {
+    if (!rowU || !rowV || !overlayTexture) {
+      uniforms.overlayOpacity.value = 0;
+      return;
+    }
+    uniforms.overlayRowU.value.set(rowU[0], rowU[1], rowU[2]);
+    uniforms.overlayRowV.value.set(rowV[0], rowV[1], rowV[2]);
+    uniforms.overlayOpacity.value = opacity;
+  }
+
+  /* ---------- top-down view and landmark markers, for overlay alignment ---------- */
+
+  let controlsBeforeTopDown = null;
+
+  /**
+   * Look straight down with north at the top, and lock rotation. Dragging pans, scrolling zooms.
+   * @param {number} coveredFraction share of the view's right side hidden by a panel;
+   *   the terrain is centered in the remaining part
+   */
+  function enterTopDown(coveredFraction) {
+    const terrain = state.terrain;
+    const worldWidth = terrain.columns * terrain.cellWidthM * worldUnitsPerMeter;
+    const worldDepth = terrain.rows * terrain.cellHeightM * worldUnitsPerMeter;
+    const freeFraction = 1 - coveredFraction;
+    // Camera height at which the terrain fills 90% of the free part of the view.
+    const viewHeightPerDistance = 2 * Math.tan(camera.fov / 2 * DEG_TO_RAD);
+    const neededViewHeight = Math.max(worldDepth / 0.9, worldWidth / (0.9 * freeFraction * camera.aspect));
+    const highestPoint = Math.max(0, worldY(terrain.maxElevation) * state.verticalExaggeration);
+    const distance = Math.min(controls.maxDistance, neededViewHeight / viewHeightPerDistance + highestPoint);
+    // Shift the view east so the terrain sits left of the panel.
+    const targetX = coveredFraction / 2 * distance * viewHeightPerDistance * camera.aspect;
+
+    if (!controlsBeforeTopDown) {
+      controlsBeforeTopDown = { enableRotate: controls.enableRotate, mouseButtons: controls.mouseButtons, touches: controls.touches };
+    }
+    controls.enableRotate = false;
+    controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
+    controls.target.set(targetX, 0, 0);
+    // A hair south of straight overhead keeps north at the top of the screen.
+    camera.position.set(targetX, distance, distance * 1e-4);
+    controls.update();
+    uniforms.flatLight.value = 1;
+  }
+
+  /** Unlock rotation again. The camera stays where it is. */
+  function exitTopDown() {
+    if (controlsBeforeTopDown) {
+      controls.enableRotate = controlsBeforeTopDown.enableRotate;
+      controls.mouseButtons = controlsBeforeTopDown.mouseButtons;
+      controls.touches = controlsBeforeTopDown.touches;
+      controlsBeforeTopDown = null;
+    }
+    uniforms.flatLight.value = 0;
+  }
+
+  const markerGroup = new THREE.Group();
+  scene.add(markerGroup);
+
+  /**
+   * Show lettered markers on the terrain, replacing any earlier ones.
+   * @param {Array<{u: number, v: number, label: string}>} markers positions as terrain texture coordinates
+   */
+  function setMarkers(markers) {
+    while (markerGroup.children.length) {
+      const old = markerGroup.children[0];
+      markerGroup.remove(old);
+      old.material.map.dispose();
+      old.material.dispose();
+    }
+    const terrain = state.terrain;
+    if (!terrain) {
+      return;
+    }
+    for (const marker of markers) {
+      const labelCanvas = document.createElement("canvas");
+      labelCanvas.width = labelCanvas.height = 64;
+      const context = labelCanvas.getContext("2d");
+      context.beginPath();
+      context.arc(32, 32, 26, 0, Math.PI * 2);
+      context.fillStyle = "#c9650a";
+      context.fill();
+      context.lineWidth = 5;
+      context.strokeStyle = "#ffffff";
+      context.stroke();
+      context.font = "700 32px sans-serif";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillStyle = "#ffffff";
+      context.fillText(marker.label, 32, 34);
+      // Constant size on screen, always drawn on top.
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(labelCanvas), depthTest: false, sizeAttenuation: false }));
+      sprite.scale.set(0.05, 0.05, 1);
+      const column = Math.max(0, Math.min(terrain.columns - 1, Math.floor(marker.u * terrain.columns)));
+      const row = Math.max(0, Math.min(terrain.rows - 1, Math.floor(marker.v * terrain.rows)));
+      sprite.position.set(
+        (marker.u - 0.5) * terrain.columns * terrain.cellWidthM * worldUnitsPerMeter,
+        worldY(terrain.elevations[row * terrain.columns + column]) * state.verticalExaggeration,
+        (marker.v - 0.5) * terrain.rows * terrain.cellHeightM * worldUnitsPerMeter);
+      markerGroup.add(sprite);
+    }
   }
 
   /** Build the mesh, normal map and resolution pyramid for state.terrain. */
@@ -457,10 +613,10 @@
   const raycaster = new THREE.Raycaster();
 
   /**
-   * Grid cell under a screen position, or null when the pointer misses the terrain.
-   * @returns {{column: number, row: number}|null}
+   * Terrain point under a screen position, or null when the pointer misses the terrain.
+   * @returns {{u: number, v: number}|null} texture coordinates: u runs west to east, v north to south
    */
-  function pickCell(clientX, clientY) {
+  function pickPoint(clientX, clientY) {
     if (!terrainMesh) {
       return null;
     }
@@ -473,9 +629,21 @@
     if (!hit || !hit.uv) {
       return null;
     }
+    return { u: hit.uv.x, v: hit.uv.y };
+  }
+
+  /**
+   * Grid cell under a screen position, or null when the pointer misses the terrain.
+   * @returns {{column: number, row: number}|null}
+   */
+  function pickCell(clientX, clientY) {
+    const point = pickPoint(clientX, clientY);
+    if (!point) {
+      return null;
+    }
     return {
-      column: Math.floor(hit.uv.x * state.terrain.columns),
-      row: Math.floor(hit.uv.y * state.terrain.rows)
+      column: Math.floor(point.u * state.terrain.columns),
+      row: Math.floor(point.v * state.terrain.rows)
     };
   }
 
@@ -496,6 +664,13 @@
     setImagery: setImagery,
     clearImagery: clearImagery,
     setImageryDisplay: setImageryDisplay,
+    setOverlayImage: setOverlayImage,
+    clearOverlayImage: clearOverlayImage,
+    setOverlayPlacement: setOverlayPlacement,
+    enterTopDown: enterTopDown,
+    exitTopDown: exitTopDown,
+    setMarkers: setMarkers,
+    pickPoint: pickPoint,
     cellSizeAtLevel: cellSizeAtLevel,
     setSun: setSun,
     setSunPath: setSunPath,

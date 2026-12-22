@@ -33,13 +33,14 @@
   const CONFLICT_COLOR = "#ff5147";
 
   const TOOL_HINTS = {
-    select: "Click a line, point or tree to select it. Drag its handles to move it. Delete removes it. Drag elsewhere to move the map.",
+    select: "Click a line, point or tree to select it. On a selected line: drag a square to move a corner, drag a round handle to add one, click a corner and press Delete to remove it. Drag elsewhere to move the map.",
     tree: "Click each tree trunk. For a selected tree, drag its ring, use the slider, or Shift+click the canopy edge to size it.",
     measure: "Click two points to measure between them.",
     transformer: "Click where the transformer would sit.",
     marker: "Click to place a labeled point."
   };
   const LINE_HINT = "Click to add points. Double-click or press Enter to finish, Esc to cancel. Drag to move the map.";
+  const EDIT_LINE_HINT = "Editing the selected line: click to add points at the end nearer your first click. Backspace removes the last point. Double-click or Enter saves, Esc cancels.";
 
   /* ---------- the plan ----------
      plan.trees:     [{ id, latitude, longitude, canopyDiameterFt }], shared by every scenario
@@ -80,9 +81,13 @@
   let planViewOn = false;
   /** Active tool: "select", "tree", "measure" or a feature type; null outside plan view. */
   let tool = null;
-  /** Line being drawn: { type, points }, or null. */
+  /**
+   * Line being drawn: { type, points }, or null. When an existing line is being
+   * edited it also holds editingId, the line's id, and endChosen, set once the
+   * first click has picked which end to extend.
+   */
   let draftLine = null;
-  /** Selected item: { kind: "feature" | "tree", id }, or null. */
+  /** Selected item: { kind: "feature" | "tree", id }, or null. A line may also hold cornerIndex, its selected corner. */
   let selection = null;
   /** Tape measure points, at most two. */
   let tapePoints = [];
@@ -244,6 +249,16 @@
       };
       label.appendChild(input);
       box.append(summary, label);
+      if (type.isLine) {
+        const resume = document.createElement("button");
+        resume.className = "btn";
+        resume.type = "button";
+        resume.textContent = "Continue this line";
+        resume.onclick = function () {
+          setTool(feature.type);
+        };
+        box.appendChild(resume);
+      }
     } else {
       const tree = findTree(selection.id);
       const row = document.createElement("div");
@@ -274,9 +289,18 @@
     const remove = document.createElement("button");
     remove.className = "btn";
     remove.type = "button";
-    remove.textContent = "Delete";
+    remove.textContent = hasSelectedCorner() ? "Delete this corner" : "Delete";
     remove.onclick = deleteSelection;
     box.appendChild(remove);
+  }
+
+  /** True when a corner of the selected line is selected and the line can spare it. */
+  function hasSelectedCorner() {
+    if (!selection || selection.kind !== "feature" || selection.cornerIndex === undefined) {
+      return false;
+    }
+    const feature = findFeature(selection.id);
+    return !!feature && FEATURE_TYPES[feature.type].isLine && feature.points.length > 2 && selection.cornerIndex < feature.points.length;
   }
 
   function renderClearance() {
@@ -342,7 +366,7 @@
     });
     byId("planHint").textContent = !planViewOn
       ? "Pick a tool to open the top-down plan view and start drawing."
-      : TOOL_HINTS[tool] || LINE_HINT;
+      : TOOL_HINTS[tool] || (draftLine && draftLine.editingId ? EDIT_LINE_HINT : LINE_HINT);
     byId("planFinishButton").hidden = !(draftLine && draftLine.points.length > 1);
     byId("planUndoButton").disabled = !undoStack.length;
     renderClearance();
@@ -390,7 +414,11 @@
       return;
     }
     tool = newTool;
-    if (draftLine && draftLine.type !== newTool) {
+    // The tool of the selected line's own type reopens that line for editing.
+    const selected = selection && selection.kind === "feature" ? findFeature(selection.id) : null;
+    if (selected && selected.type === newTool && FEATURE_TYPES[newTool].isLine && !(draftLine && draftLine.editingId === selected.id)) {
+      draftLine = { type: newTool, points: selected.points.slice(), editingId: selected.id, endChosen: false };
+    } else if (draftLine && draftLine.type !== newTool) {
       draftLine = null;
     }
     if (newTool !== "measure") {
@@ -403,16 +431,24 @@
     if (!draftLine) {
       return;
     }
+    const edited = draftLine.editingId ? findFeature(draftLine.editingId) : null;
     if (draftLine.points.length > 1) {
       rememberForUndo();
-      const feature = { id: makeId("feature"), type: draftLine.type, label: "", points: draftLine.points };
-      activeScenario().features.push(feature);
+      let feature = edited;
+      if (feature) {
+        feature.points = draftLine.points;
+      } else {
+        feature = { id: makeId("feature"), type: draftLine.type, label: "", points: draftLine.points };
+        activeScenario().features.push(feature);
+      }
       selection = { kind: "feature", id: feature.id };
       draftLine = null;
       tool = "select";
       planChanged();
     } else {
+      // Too few points to make a line: an edited line stays as it was.
       draftLine = null;
+      tool = edited ? "select" : tool;
       refresh();
     }
   }
@@ -422,6 +458,12 @@
       return;
     }
     rememberForUndo();
+    if (hasSelectedCorner()) {
+      findFeature(selection.id).points.splice(selection.cornerIndex, 1);
+      delete selection.cornerIndex;
+      planChanged();
+      return;
+    }
     if (selection.kind === "tree") {
       plan.trees = plan.trees.filter(function (tree) { return tree.id !== selection.id; });
     } else {
@@ -452,6 +494,11 @@
     return Math.hypot(second.eastM - first.eastM, second.southM - first.southM) * FEET_PER_METER;
   }
 
+  /** The point halfway between two saved points. */
+  function midpoint(a, b) {
+    return { latitude: (a.latitude + b.latitude) / 2, longitude: (a.longitude + b.longitude) / 2 };
+  }
+
   /** Screen distance in pixels from a pointer position to a saved point; Infinity when off screen. */
   function screenGap(position, point) {
     const screen = toScreen(point);
@@ -467,8 +514,9 @@
 
   /**
    * What lies under a pointer position in plan view.
-   * @returns {object|null} { kind: "vertex", feature, index } | { kind: "ring", tree } |
-   *   { kind: "tree", tree } | { kind: "feature", feature }
+   * @returns {object|null} { kind: "vertex", feature, index } | { kind: "midpoint", feature, index } |
+   *   { kind: "ring", tree } | { kind: "tree", tree } | { kind: "feature", feature }.
+   *   A midpoint's index is that of the corner before it.
    */
   function hitTest(position) {
     const scenario = activeScenario();
@@ -477,6 +525,13 @@
       for (let index = 0; index < feature.points.length; index++) {
         if (screenGap(position, feature.points[index]) < HANDLE_REACH_PX) {
           return { kind: "vertex", feature: feature, index: index };
+        }
+      }
+      if (FEATURE_TYPES[feature.type].isLine) {
+        for (let index = 0; index < feature.points.length - 1; index++) {
+          if (screenGap(position, midpoint(feature.points[index], feature.points[index + 1])) < HANDLE_REACH_PX - 2) {
+            return { kind: "midpoint", feature: feature, index: index };
+          }
         }
       }
     }
@@ -529,6 +584,16 @@
     pointerDown = { x: event.clientX, y: event.clientY, moved: false, drag: null };
     if (tool === "select" || tool === "tree") {
       const hit = hitTest(pointerPosition(event));
+      if (hit && hit.kind === "midpoint") {
+        // A round handle becomes a new corner, which the same drag then moves.
+        rememberForUndo();
+        hit.feature.points.splice(hit.index + 1, 0, midpoint(hit.feature.points[hit.index], hit.feature.points[hit.index + 1]));
+        selection = { kind: "feature", id: hit.feature.id, cornerIndex: hit.index + 1 };
+        pointerDown.drag = { kind: "vertex", feature: hit.feature, index: hit.index + 1 };
+        pointerDown.changed = true; // the plan already changed, and undo already holds the earlier state
+        app.scene.setControlsEnabled(false);
+        return;
+      }
       const draggable = hit && (hit.kind === "vertex" || hit.kind === "ring" ||
         (hit.kind === "tree" && selection && selection.kind === "tree" && selection.id === hit.tree.id) ||
         (hit.kind === "feature" && !FEATURE_TYPES[hit.feature.type].isLine && selection && selection.id === hit.feature.id));
@@ -548,7 +613,7 @@
       return;
     }
     if (Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > CLICK_TOLERANCE_PX) {
-      if (!pointerDown.moved && pointerDown.drag) {
+      if (!pointerDown.moved && pointerDown.drag && !pointerDown.changed) {
         rememberForUndo();
       }
       pointerDown.moved = true;
@@ -579,7 +644,7 @@
     if (!planViewOn) {
       return;
     }
-    if (down.moved) {
+    if (down.moved || down.changed) {
       if (down.drag) {
         planChanged();
       }
@@ -596,6 +661,12 @@
     }
   });
 
+  /** The points ordered so that the end nearer a ground point comes last, ready to be extended. */
+  function extendFromNearerEnd(points, point) {
+    const nearerStart = distanceFt(points[0], point) < distanceFt(points[points.length - 1], point);
+    return nearerStart ? points.slice().reverse() : points;
+  }
+
   function handleClick(event) {
     const point = groundAt(event);
     pointerGround = point;
@@ -604,6 +675,7 @@
       const hit = hitTest(pointerPosition(event));
       selection = !hit ? null
         : hit.kind === "tree" || hit.kind === "ring" ? { kind: "tree", id: hit.tree.id }
+        : hit.kind === "vertex" ? { kind: "feature", id: hit.feature.id, cornerIndex: hit.index }
         : { kind: "feature", id: hit.feature.id };
       refresh();
     } else if (tool === "tree") {
@@ -630,6 +702,10 @@
     } else if (FEATURE_TYPES[tool] && FEATURE_TYPES[tool].isLine) {
       if (!draftLine) {
         draftLine = { type: tool, points: [] };
+      }
+      if (draftLine.editingId && !draftLine.endChosen) {
+        draftLine.points = extendFromNearerEnd(draftLine.points, point);
+        draftLine.endChosen = true;
       }
       const last = draftLine.points[draftLine.points.length - 1];
       if (!last || distanceFt(last, point) / FEET_PER_METER > SMALLEST_POINT_GAP_M) {
@@ -743,17 +819,31 @@
       if (from && to) {
         drawLabel(formatFeet(lineLengthFt(feature.points)) + (feature.label ? "  " + feature.label : ""), (from.x + to.x) / 2 + 8, (from.y + to.y) / 2 - 8, type.color);
       }
-      if (isSelected && planViewOn) {
-        for (const point of feature.points) {
-          const screen = toScreen(point);
+      if (isSelected && planViewOn && tool === "select") {
+        // Round handles between corners add a corner; square handles are the corners.
+        for (let index = 0; index < feature.points.length - 1; index++) {
+          const screen = toScreen(midpoint(feature.points[index], feature.points[index + 1]));
           if (screen) {
-            context.fillStyle = "#ffffff";
+            context.beginPath();
+            context.arc(screen.x, screen.y, 4, 0, Math.PI * 2);
+            context.fillStyle = "rgba(255, 255, 255, 0.75)";
+            context.fill();
+            context.lineWidth = 1.2;
             context.strokeStyle = "#000000";
-            context.lineWidth = 1.5;
-            context.fillRect(screen.x - 4.5, screen.y - 4.5, 9, 9);
-            context.strokeRect(screen.x - 4.5, screen.y - 4.5, 9, 9);
+            context.stroke();
           }
         }
+        feature.points.forEach(function (point, index) {
+          const screen = toScreen(point);
+          if (screen) {
+            const half = selection.cornerIndex === index ? 6 : 4.5;
+            context.fillStyle = selection.cornerIndex === index ? type.color : "#ffffff";
+            context.strokeStyle = "#000000";
+            context.lineWidth = 1.5;
+            context.fillRect(screen.x - half, screen.y - half, 2 * half, 2 * half);
+            context.strokeRect(screen.x - half, screen.y - half, 2 * half, 2 * half);
+          }
+        });
       }
     } else {
       const screen = toScreen(feature.points[0]);
@@ -866,7 +956,11 @@
     for (const tree of plan.trees) {
       drawTree(tree, treesTooClose.has(tree.id));
     }
-    scenario.features.forEach(drawFeature);
+    scenario.features.forEach(function (feature) {
+      if (!(draftLine && draftLine.editingId === feature.id)) {
+        drawFeature(feature); // a line being edited is drawn as the draft instead
+      }
+    });
 
     // For every line: its closest tree, and every tree that is too close.
     for (const entry of clearances) {
@@ -881,7 +975,11 @@
     // The line being drawn, with its length and closest tree so far.
     if (draftLine) {
       const type = FEATURE_TYPES[draftLine.type];
-      const points = pointerGround ? draftLine.points.concat([pointerGround]) : draftLine.points;
+      // Before the first click of an edit, preview the extension from the nearer end.
+      const ordered = draftLine.editingId && !draftLine.endChosen && pointerGround
+        ? extendFromNearerEnd(draftLine.points, pointerGround)
+        : draftLine.points;
+      const points = pointerGround ? ordered.concat([pointerGround]) : ordered;
       if (points.length > 1) {
         strokeLine(points, type.color, 2.5, [6, 4]);
       }

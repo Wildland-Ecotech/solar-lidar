@@ -22,6 +22,14 @@
   const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 2000);
   camera.position.set(-95, 120, 175);
 
+  // Plan view camera: straight down with no perspective, so the view is a true map.
+  const planCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 4000);
+  const PLAN_CAMERA_HEIGHT = 500; // world units above the ground; any height gives the same picture
+  /** The camera being drawn: the orbit camera, or the plan camera in plan view. */
+  let activeCamera = camera;
+  /** World units from top to bottom of the plan view at zoom 1, or 0 outside plan view. */
+  let planViewHeight = 0;
+
   const controls = new THREE.OrbitControls(camera, canvas);
   controls.maxPolarAngle = Math.PI / 2 - 0.02; // stay above the ground
   controls.minDistance = 1.5;
@@ -196,6 +204,19 @@
     renderer.setSize(box.width, box.height, false);
     camera.aspect = box.width / box.height;
     camera.updateProjectionMatrix();
+    sizePlanCamera();
+  }
+
+  /** Fit the plan camera's box to the view's shape. */
+  function sizePlanCamera() {
+    if (!planViewHeight) {
+      return;
+    }
+    planCamera.top = planViewHeight / 2;
+    planCamera.bottom = -planViewHeight / 2;
+    planCamera.right = planViewHeight * camera.aspect / 2;
+    planCamera.left = -planCamera.right;
+    planCamera.updateProjectionMatrix();
   }
 
   /** Take the sky color from the page theme and redraw the charts in the new colors. */
@@ -339,6 +360,7 @@
    *   the terrain is centered in the remaining part
    */
   function enterTopDown(coveredFraction) {
+    exitPlanView();
     const terrain = state.terrain;
     const worldWidth = terrain.columns * terrain.cellWidthM * worldUnitsPerMeter;
     const worldDepth = terrain.rows * terrain.cellHeightM * worldUnitsPerMeter;
@@ -373,6 +395,112 @@
       controlsBeforeTopDown = null;
     }
     uniforms.flatLight.value = 0;
+  }
+
+  /* ---------- plan view: a true top-down map for drawing ---------- */
+
+  let controlsBeforePlanView = null;
+
+  /** Switch to the plan camera: straight down, north up, rotation locked. Dragging pans, scrolling zooms. */
+  function enterPlanView() {
+    if (activeCamera === planCamera || !state.terrain) {
+      return;
+    }
+    exitTopDown();
+    const terrain = state.terrain;
+    const worldWidth = terrain.columns * terrain.cellWidthM * worldUnitsPerMeter;
+    const worldDepth = terrain.rows * terrain.cellHeightM * worldUnitsPerMeter;
+    planViewHeight = Math.max(worldDepth / 0.9, worldWidth / (0.9 * camera.aspect)); // terrain fills 90% of the view
+    planCamera.zoom = 1;
+    sizePlanCamera();
+
+    controlsBeforePlanView = {
+      enableRotate: controls.enableRotate,
+      mouseButtons: controls.mouseButtons,
+      touches: controls.touches,
+      target: controls.target.clone(),
+      position: camera.position.clone()
+    };
+    controls.object = planCamera;
+    controls.enableRotate = false;
+    controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
+    controls.minZoom = 0.5;
+    controls.maxZoom = 400;
+    controls.target.set(0, 0, 0);
+    // A hair south of straight overhead keeps north at the top of the screen.
+    planCamera.position.set(0, PLAN_CAMERA_HEIGHT, PLAN_CAMERA_HEIGHT * 2e-6);
+    activeCamera = planCamera;
+    controls.update();
+  }
+
+  /** Return to the orbit camera where it was left. */
+  function exitPlanView() {
+    if (activeCamera !== planCamera) {
+      return;
+    }
+    controls.object = camera;
+    controls.enableRotate = controlsBeforePlanView.enableRotate;
+    controls.mouseButtons = controlsBeforePlanView.mouseButtons;
+    controls.touches = controlsBeforePlanView.touches;
+    controls.target.copy(controlsBeforePlanView.target);
+    camera.position.copy(controlsBeforePlanView.position);
+    controlsBeforePlanView = null;
+    planViewHeight = 0;
+    activeCamera = camera;
+    controls.update();
+  }
+
+  const planScratch = new THREE.Vector3();
+
+  /**
+   * Ground point under a screen position in plan view. Exact and fast: with a
+   * straight-down camera the screen position gives east and south directly.
+   * @returns {{u: number, v: number}} terrain texture coordinates; outside 0 to 1 off the terrain
+   */
+  function planViewPoint(clientX, clientY) {
+    const terrain = state.terrain;
+    const box = canvas.getBoundingClientRect();
+    planScratch.set((clientX - box.left) / box.width * 2 - 1, -((clientY - box.top) / box.height) * 2 + 1, 0).unproject(planCamera);
+    return {
+      u: planScratch.x / (terrain.columns * terrain.cellWidthM * worldUnitsPerMeter) + 0.5,
+      v: planScratch.z / (terrain.rows * terrain.cellHeightM * worldUnitsPerMeter) + 0.5
+    };
+  }
+
+  const screenScratch = new THREE.Vector3();
+
+  /**
+   * Screen position of a ground point, following the terrain surface.
+   * @param {number} u terrain texture coordinate, west to east
+   * @param {number} v terrain texture coordinate, north to south
+   * @returns {{x: number, y: number}|null} CSS pixels from the view's top left; null behind the camera
+   */
+  function groundToScreen(u, v) {
+    const terrain = state.terrain;
+    const column = Math.max(0, Math.min(terrain.columns - 1, Math.floor(u * terrain.columns)));
+    const row = Math.max(0, Math.min(terrain.rows - 1, Math.floor(v * terrain.rows)));
+    screenScratch.set(
+      (u - 0.5) * terrain.columns * terrain.cellWidthM * worldUnitsPerMeter,
+      worldY(terrain.elevations[row * terrain.columns + column]) * state.verticalExaggeration,
+      (v - 0.5) * terrain.rows * terrain.cellHeightM * worldUnitsPerMeter).project(activeCamera);
+    if (screenScratch.z < -1 || screenScratch.z > 1) {
+      return null;
+    }
+    return {
+      x: (screenScratch.x + 1) / 2 * canvas.clientWidth,
+      y: (1 - screenScratch.y) / 2 * canvas.clientHeight
+    };
+  }
+
+  /** Plain ground colors with no sun or shadow, or normal lighting. */
+  function setFlatLight(flat) {
+    uniforms.flatLight.value = flat ? 1 : 0;
+  }
+
+  /** Let the camera controls respond to the pointer, or not, while something is dragged. */
+  function setControlsEnabled(enabled) {
+    controls.enabled = enabled;
   }
 
   const markerGroup = new THREE.Group();
@@ -624,7 +752,7 @@
     raycaster.setFromCamera({
       x: (clientX - box.left) / box.width * 2 - 1,
       y: -((clientY - box.top) / box.height) * 2 + 1
-    }, camera);
+    }, activeCamera);
     const hit = raycaster.intersectObject(terrainMesh)[0];
     if (!hit || !hit.uv) {
       return null;
@@ -649,10 +777,12 @@
 
   /** Draw one frame. The pin shrinks as the camera approaches, so it never hides the site. */
   function render() {
-    const pinScale = Math.max(0.12, Math.min(1, camera.position.distanceTo(sitePin.position) / 160));
+    const pinScale = activeCamera === planCamera
+      ? Math.max(0.12, Math.min(1, 1 / planCamera.zoom))
+      : Math.max(0.12, Math.min(1, camera.position.distanceTo(sitePin.position) / 160));
     sitePin.scale.setScalar(pinScale);
     controls.update();
-    renderer.render(scene, camera);
+    renderer.render(scene, activeCamera);
   }
 
   app.scene = {
@@ -670,6 +800,12 @@
     enterTopDown: enterTopDown,
     exitTopDown: exitTopDown,
     setMarkers: setMarkers,
+    enterPlanView: enterPlanView,
+    exitPlanView: exitPlanView,
+    planViewPoint: planViewPoint,
+    groundToScreen: groundToScreen,
+    setFlatLight: setFlatLight,
+    setControlsEnabled: setControlsEnabled,
     pickPoint: pickPoint,
     cellSizeAtLevel: cellSizeAtLevel,
     setSun: setSun,

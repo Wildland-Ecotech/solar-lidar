@@ -1,0 +1,970 @@
+/* Route plan: lines, points and trees drawn on the terrain, and the clearance
+   between them.
+
+   Drawing happens in plan view, a true top-down map. The plan is also shown in
+   the 3D view, following the ground. Everything is saved as latitude and
+   longitude in this browser, so a plan survives changes of area and detail.
+
+   The plan is drawn on a 2D canvas laid over the terrain view and redrawn every
+   frame from the current camera, which keeps lines and labels a readable size. */
+(function (app) {
+  "use strict";
+
+  const byId = app.byId;
+  const state = app.state;
+  const ground = app.ground;
+  const FEET_PER_METER = ground.FEET_PER_METER;
+  const STORAGE_KEY = "terrain-solar-study:plan:v1";
+  const UNDO_LIMIT = 60;
+  const CLICK_TOLERANCE_PX = 5;     // pointer movement under this counts as a click, not a drag
+  const HANDLE_REACH_PX = 10;       // how close the pointer must be to grab a handle or a line
+  const SMALLEST_POINT_GAP_M = 0.2; // a double-click adds the same point twice; closer points are dropped
+
+  /** What can be drawn. Lines have two or more points; the rest have one. */
+  const FEATURE_TYPES = {
+    trench: { name: "Utility trench", color: "#ffb000", isLine: true, isBuried: true },
+    secondary: { name: "Private buried line", color: "#35d0ff", isLine: true, isBuried: true, dash: [10, 5] },
+    overhead: { name: "Overhead line", color: "#ff4fd8", isLine: true },
+    boundary: { name: "Property line", color: "#ffffff", isLine: true, dash: [8, 6], ignoresTrees: true },
+    transformer: { name: "Transformer", color: "#ffe600" },
+    marker: { name: "Labeled point", color: "#ffffff" }
+  };
+  const TREE_COLOR = "#58e06a";
+  const CONFLICT_COLOR = "#ff5147";
+
+  const TOOL_HINTS = {
+    select: "Click a line, point or tree to select it. Drag its handles to move it. Delete removes it. Drag elsewhere to move the map.",
+    tree: "Click each tree trunk. For a selected tree, drag its ring, use the slider, or Shift+click the canopy edge to size it.",
+    measure: "Click two points to measure between them.",
+    transformer: "Click where the transformer would sit.",
+    marker: "Click to place a labeled point."
+  };
+  const LINE_HINT = "Click to add points. Double-click or press Enter to finish, Esc to cancel. Drag to move the map.";
+
+  /* ---------- the plan ----------
+     plan.trees:     [{ id, latitude, longitude, canopyDiameterFt }], shared by every scenario
+     plan.scenarios: [{ id, name, features: [{ id, type, label, points: [{ latitude, longitude }] }] }]
+     plan.settings:  clearance rules, in feet */
+
+  function newPlan() {
+    return {
+      version: 1,
+      settings: {
+        clearanceBeyondCanopyFt: 10, // buried lines stay this far outside every canopy
+        overheadEasementFt: 20,      // canopies stay out of this corridor around overhead lines
+        defaultCanopyDiameterFt: 16
+      },
+      trees: [],
+      scenarios: [{ id: "scenario-1", name: "Scenario 1", features: [] }],
+      activeScenarioId: "scenario-1"
+    };
+  }
+
+  function loadPlan() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      if (saved && Array.isArray(saved.trees) && Array.isArray(saved.scenarios) && saved.scenarios.length) {
+        saved.settings = Object.assign(newPlan().settings, saved.settings || {});
+        return saved;
+      }
+    } catch (error) {
+      // Unreadable saved plan: start a new one.
+    }
+    return newPlan();
+  }
+
+  let plan = loadPlan();
+  let nextId = Date.now();
+  const undoStack = [];
+
+  let planViewOn = false;
+  /** Active tool: "select", "tree", "measure" or a feature type; null outside plan view. */
+  let tool = null;
+  /** Line being drawn: { type, points }, or null. */
+  let draftLine = null;
+  /** Selected item: { kind: "feature" | "tree", id }, or null. */
+  let selection = null;
+  /** Tape measure points, at most two. */
+  let tapePoints = [];
+  /** Ground point under the pointer in plan view: { latitude, longitude }, or null. */
+  let pointerGround = null;
+  /** Clearance of every line of the active scenario, recomputed after each change. */
+  let clearances = [];
+
+  function makeId(prefix) {
+    return prefix + "-" + (nextId++).toString(36);
+  }
+
+  function activeScenario() {
+    return plan.scenarios.find(function (scenario) { return scenario.id === plan.activeScenarioId; }) || plan.scenarios[0];
+  }
+
+  function findFeature(id) {
+    return activeScenario().features.find(function (feature) { return feature.id === id; }) || null;
+  }
+
+  function findTree(id) {
+    return plan.trees.find(function (tree) { return tree.id === id; }) || null;
+  }
+
+  function savePlan() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(plan));
+    } catch (error) {
+      byId("planHint").textContent = "This browser is not saving the plan, so it lasts until the page closes.";
+    }
+  }
+
+  /** Remember the plan as it is, so the next change can be undone. Call before changing it. */
+  function rememberForUndo() {
+    undoStack.push(JSON.stringify(plan));
+    if (undoStack.length > UNDO_LIMIT) {
+      undoStack.shift();
+    }
+  }
+
+  /** The plan changed: save it, recompute clearances and refresh the panel. */
+  function planChanged() {
+    savePlan();
+    refresh();
+  }
+
+  function undo() {
+    const previous = undoStack.pop();
+    if (!previous) {
+      return;
+    }
+    plan = JSON.parse(previous);
+    selection = null;
+    draftLine = null;
+    planChanged();
+  }
+
+  /* ---------- measurements ---------- */
+
+  function formatFeet(feet) {
+    return (feet >= 100 ? Math.round(feet).toLocaleString() : feet.toFixed(1)) + " ft";
+  }
+
+  /** A saved point in meters east and south of the terrain center. */
+  function toMeters(point) {
+    return ground.metersFromLatLon(state.terrain, point.latitude, point.longitude);
+  }
+
+  function lineLengthFt(points) {
+    return ground.lineLength(points.map(toMeters)) * FEET_PER_METER;
+  }
+
+  /**
+   * Distances from a line to every tree.
+   * @param {string} type feature type of the line
+   * @param {object[]} points the line's saved points
+   * @returns {{nearest: object|null, conflicts: object[]}} each entry holds the tree,
+   *   trunkFt and canopyFt (distance from the line to the trunk and to the canopy
+   *   edge), the closest point on the line, and whether the tree is too close
+   */
+  function measureClearance(type, points) {
+    const result = { nearest: null, conflicts: [] };
+    const featureType = FEATURE_TYPES[type];
+    if (!featureType.isLine || featureType.ignoresTrees || points.length < 2 || !state.terrain) {
+      return result;
+    }
+    const linePoints = points.map(toMeters);
+    for (const tree of plan.trees) {
+      const closest = ground.closestOnLine(toMeters(tree), linePoints);
+      const trunkFt = closest.distanceM * FEET_PER_METER;
+      const canopyRadiusFt = tree.canopyDiameterFt / 2;
+      const canopyFt = Math.max(0, trunkFt - canopyRadiusFt);
+      // Buried lines keep a margin beyond the canopy, to spare roots. Overhead lines keep canopies out of the easement.
+      const neededFt = featureType.isBuried ? plan.settings.clearanceBeyondCanopyFt : plan.settings.overheadEasementFt / 2;
+      const entry = {
+        tree: tree,
+        trunkFt: trunkFt,
+        canopyFt: canopyFt,
+        closestPoint: ground.latLonFromMeters(state.terrain, closest.eastM, closest.southM),
+        tooClose: trunkFt - canopyRadiusFt < neededFt
+      };
+      if (!result.nearest || trunkFt < result.nearest.trunkFt) {
+        result.nearest = entry;
+      }
+      if (entry.tooClose) {
+        result.conflicts.push(entry);
+      }
+    }
+    return result;
+  }
+
+  function recomputeClearances() {
+    clearances = state.terrain
+      ? activeScenario().features
+        .filter(function (feature) { return FEATURE_TYPES[feature.type].isLine && feature.points.length > 1; })
+        .map(function (feature) { return { feature: feature, clearance: measureClearance(feature.type, feature.points) }; })
+      : [];
+  }
+
+  /* ---------- panel ---------- */
+
+  function tableRow(table, cells, isHeader) {
+    const row = document.createElement("tr");
+    for (const text of cells) {
+      const cell = document.createElement(isHeader ? "th" : "td");
+      cell.textContent = text;
+      row.appendChild(cell);
+    }
+    table.appendChild(row);
+    return row;
+  }
+
+  function renderSelection() {
+    const box = byId("planSelection");
+    box.textContent = "";
+    box.hidden = !selection;
+    if (!selection) {
+      return;
+    }
+    const heading = document.createElement("h2");
+    heading.textContent = "Selected";
+    box.appendChild(heading);
+
+    if (selection.kind === "feature") {
+      const feature = findFeature(selection.id);
+      const type = FEATURE_TYPES[feature.type];
+      const summary = document.createElement("p");
+      summary.textContent = type.name + (type.isLine ? ", " + formatFeet(lineLengthFt(feature.points)) + ", " + feature.points.length + " points" : "");
+      const label = document.createElement("label");
+      label.htmlFor = "planLabelInput";
+      label.textContent = "Label";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.id = "planLabelInput";
+      input.value = feature.label || "";
+      input.oninput = function () {
+        feature.label = input.value;
+        savePlan();
+      };
+      label.appendChild(input);
+      box.append(summary, label);
+    } else {
+      const tree = findTree(selection.id);
+      const row = document.createElement("div");
+      row.className = "readout-row";
+      const name = document.createElement("span");
+      name.textContent = "Canopy diameter";
+      const value = document.createElement("b");
+      value.textContent = Math.round(tree.canopyDiameterFt) + " ft";
+      row.append(name, value);
+      const slider = document.createElement("input");
+      slider.type = "range";
+      slider.id = "planCanopySlider";
+      slider.min = 2;
+      slider.max = 80;
+      slider.step = 1;
+      slider.value = tree.canopyDiameterFt;
+      slider.setAttribute("aria-label", "Canopy diameter of the selected tree");
+      slider.onpointerdown = rememberForUndo;
+      slider.oninput = function () {
+        tree.canopyDiameterFt = +slider.value;
+        value.textContent = Math.round(tree.canopyDiameterFt) + " ft";
+        savePlan();
+        recomputeClearances();
+        renderClearance();
+      };
+      box.append(row, slider);
+    }
+    const remove = document.createElement("button");
+    remove.className = "btn";
+    remove.type = "button";
+    remove.textContent = "Delete";
+    remove.onclick = deleteSelection;
+    box.appendChild(remove);
+  }
+
+  function renderClearance() {
+    const headline = byId("planHeadline");
+    const table = byId("planLines");
+    table.textContent = "";
+    const measured = clearances.filter(function (entry) { return entry.clearance.nearest; });
+    const treesTooClose = new Set();
+    let closestCanopyFt = Infinity;
+    for (const entry of clearances) {
+      entry.clearance.conflicts.forEach(function (conflict) { treesTooClose.add(conflict.tree.id); });
+      if (entry.clearance.nearest) {
+        closestCanopyFt = Math.min(closestCanopyFt, entry.clearance.nearest.canopyFt);
+      }
+    }
+    if (!state.terrain) {
+      headline.textContent = "Load terrain to plan on it.";
+    } else if (!plan.trees.length) {
+      headline.textContent = "No trees marked yet. Mark trees to measure clearance.";
+    } else if (!measured.length) {
+      headline.textContent = plan.trees.length + " trees marked. Draw a line to measure clearance.";
+    } else if (treesTooClose.size) {
+      headline.textContent = treesTooClose.size + (treesTooClose.size === 1 ? " tree is" : " trees are") + " too close to a line. Closest canopy: " + formatFeet(closestCanopyFt) + ".";
+    } else {
+      headline.textContent = "Every tree is clear. Closest canopy: " + formatFeet(closestCanopyFt) + ".";
+    }
+    headline.className = "status" + (treesTooClose.size ? " warn" : "");
+
+    const lines = activeScenario().features.filter(function (feature) { return FEATURE_TYPES[feature.type].isLine && feature.points.length > 1; });
+    if (lines.length && state.terrain) {
+      tableRow(table, ["Line", "Length", "Trunk", "Canopy", "Too close"], true);
+      for (const feature of lines) {
+        const entry = clearances.find(function (candidate) { return candidate.feature === feature; });
+        const nearest = entry && entry.clearance.nearest;
+        const row = tableRow(table, [
+          feature.label || FEATURE_TYPES[feature.type].name,
+          formatFeet(lineLengthFt(feature.points)),
+          nearest ? formatFeet(nearest.trunkFt) : "–",
+          nearest ? formatFeet(nearest.canopyFt) : "–",
+          entry ? String(entry.clearance.conflicts.length) : "–"
+        ]);
+        row.className = "pick";
+        row.onclick = function () {
+          selection = { kind: "feature", id: feature.id };
+          refresh();
+        };
+      }
+    }
+    byId("planNote").textContent = "Trunk and Canopy give the distance from each line to its closest tree, measured on the map. Buried lines stay " +
+      plan.settings.clearanceBeyondCanopyFt + " ft beyond every canopy; canopies stay out of the " + plan.settings.overheadEasementFt + " ft overhead easement.";
+  }
+
+  /** Recompute clearances and redraw the whole plan panel. */
+  function refresh() {
+    if (selection && !(selection.kind === "feature" ? findFeature(selection.id) : findTree(selection.id))) {
+      selection = null;
+    }
+    recomputeClearances();
+    byId("planViewButton").setAttribute("aria-pressed", planViewOn);
+    byId("planViewButton").textContent = planViewOn ? "Leave plan view" : "Open top-down plan view";
+    document.querySelectorAll("[data-plan-tool]").forEach(function (button) {
+      button.setAttribute("aria-pressed", button.dataset.planTool === tool);
+    });
+    byId("planHint").textContent = !planViewOn
+      ? "Pick a tool to open the top-down plan view and start drawing."
+      : TOOL_HINTS[tool] || LINE_HINT;
+    byId("planFinishButton").hidden = !(draftLine && draftLine.points.length > 1);
+    byId("planUndoButton").disabled = !undoStack.length;
+    renderClearance();
+    renderSelection();
+  }
+
+  /* ---------- plan view and tools ---------- */
+
+  function applyLighting() {
+    app.scene.setFlatLight(planViewOn && byId("planPlainLight").checked);
+  }
+
+  function enterPlanView() {
+    if (planViewOn || !state.terrain || state.aligningOverlay) {
+      return;
+    }
+    planViewOn = true;
+    state.planViewActive = true;
+    app.scene.enterPlanView();
+    applyLighting();
+    if (!tool) {
+      tool = "select";
+    }
+    refresh();
+  }
+
+  function leavePlanView() {
+    if (!planViewOn) {
+      return;
+    }
+    planViewOn = false;
+    state.planViewActive = false;
+    tool = null;
+    draftLine = null;
+    tapePoints = [];
+    pointerGround = null;
+    app.scene.exitPlanView();
+    applyLighting();
+    refresh();
+  }
+
+  function setTool(newTool) {
+    enterPlanView();
+    if (!planViewOn) {
+      return;
+    }
+    tool = newTool;
+    if (draftLine && draftLine.type !== newTool) {
+      draftLine = null;
+    }
+    if (newTool !== "measure") {
+      tapePoints = [];
+    }
+    refresh();
+  }
+
+  function finishLine() {
+    if (!draftLine) {
+      return;
+    }
+    if (draftLine.points.length > 1) {
+      rememberForUndo();
+      const feature = { id: makeId("feature"), type: draftLine.type, label: "", points: draftLine.points };
+      activeScenario().features.push(feature);
+      selection = { kind: "feature", id: feature.id };
+      draftLine = null;
+      tool = "select";
+      planChanged();
+    } else {
+      draftLine = null;
+      refresh();
+    }
+  }
+
+  function deleteSelection() {
+    if (!selection) {
+      return;
+    }
+    rememberForUndo();
+    if (selection.kind === "tree") {
+      plan.trees = plan.trees.filter(function (tree) { return tree.id !== selection.id; });
+    } else {
+      const scenario = activeScenario();
+      scenario.features = scenario.features.filter(function (feature) { return feature.id !== selection.id; });
+    }
+    selection = null;
+    planChanged();
+  }
+
+  /* ---------- screen geometry ---------- */
+
+  /** Screen position of a saved point, or null when it is behind the camera. */
+  function toScreen(point) {
+    const uv = ground.uvFromLatLon(state.terrain, point.latitude, point.longitude);
+    return app.scene.groundToScreen(uv.u, uv.v);
+  }
+
+  /** Ground point under a pointer event in plan view. */
+  function groundAt(event) {
+    const uv = app.scene.planViewPoint(event.clientX, event.clientY);
+    return ground.latLonFromUv(state.terrain, uv.u, uv.v);
+  }
+
+  function distanceFt(a, b) {
+    const first = toMeters(a);
+    const second = toMeters(b);
+    return Math.hypot(second.eastM - first.eastM, second.southM - first.southM) * FEET_PER_METER;
+  }
+
+  /** Screen distance in pixels from a pointer position to a saved point; Infinity when off screen. */
+  function screenGap(position, point) {
+    const screen = toScreen(point);
+    return screen ? Math.hypot(screen.x - position.x, screen.y - position.y) : Infinity;
+  }
+
+  /** Radius of a tree's canopy on screen, pixels. */
+  function canopyRadiusPx(tree) {
+    const trunk = toMeters(tree);
+    const edge = ground.latLonFromMeters(state.terrain, trunk.eastM + tree.canopyDiameterFt / 2 / FEET_PER_METER, trunk.southM);
+    return screenGap(toScreen(tree) || { x: 0, y: 0 }, edge);
+  }
+
+  /**
+   * What lies under a pointer position in plan view.
+   * @returns {object|null} { kind: "vertex", feature, index } | { kind: "ring", tree } |
+   *   { kind: "tree", tree } | { kind: "feature", feature }
+   */
+  function hitTest(position) {
+    const scenario = activeScenario();
+    if (selection && selection.kind === "feature") {
+      const feature = findFeature(selection.id);
+      for (let index = 0; index < feature.points.length; index++) {
+        if (screenGap(position, feature.points[index]) < HANDLE_REACH_PX) {
+          return { kind: "vertex", feature: feature, index: index };
+        }
+      }
+    }
+    if (selection && selection.kind === "tree") {
+      const tree = findTree(selection.id);
+      const fromTrunk = screenGap(position, tree);
+      if (Math.abs(fromTrunk - canopyRadiusPx(tree)) < HANDLE_REACH_PX && fromTrunk > HANDLE_REACH_PX) {
+        return { kind: "ring", tree: tree };
+      }
+    }
+    for (const tree of plan.trees) {
+      if (screenGap(position, tree) < Math.max(HANDLE_REACH_PX, canopyRadiusPx(tree) * 0.6)) {
+        return { kind: "tree", tree: tree };
+      }
+    }
+    const positionGround = ground.metersFromLatLon(state.terrain, pointerGround.latitude, pointerGround.longitude);
+    for (let index = scenario.features.length - 1; index >= 0; index--) {
+      const feature = scenario.features[index];
+      if (!FEATURE_TYPES[feature.type].isLine) {
+        if (screenGap(position, feature.points[0]) < HANDLE_REACH_PX + 2) {
+          return { kind: "feature", feature: feature };
+        }
+      } else if (feature.points.length > 1) {
+        // Compare on the ground, then convert the gap to pixels with the current zoom.
+        const closest = ground.closestOnLine(positionGround, feature.points.map(toMeters));
+        const closestScreen = toScreen(ground.latLonFromMeters(state.terrain, closest.eastM, closest.southM));
+        if (closestScreen && Math.hypot(closestScreen.x - position.x, closestScreen.y - position.y) < HANDLE_REACH_PX - 2) {
+          return { kind: "feature", feature: feature };
+        }
+      }
+    }
+    return null;
+  }
+
+  /* ---------- pointer and keyboard ---------- */
+
+  const terrainCanvas = app.scene.canvas;
+  let pointerDown = null; // { x, y, moved, drag }
+
+  function pointerPosition(event) {
+    const box = terrainCanvas.getBoundingClientRect();
+    return { x: event.clientX - box.left, y: event.clientY - box.top };
+  }
+
+  terrainCanvas.addEventListener("pointerdown", function (event) {
+    if (!planViewOn || event.button !== 0) {
+      return;
+    }
+    pointerGround = groundAt(event);
+    pointerDown = { x: event.clientX, y: event.clientY, moved: false, drag: null };
+    if (tool === "select" || tool === "tree") {
+      const hit = hitTest(pointerPosition(event));
+      const draggable = hit && (hit.kind === "vertex" || hit.kind === "ring" ||
+        (hit.kind === "tree" && selection && selection.kind === "tree" && selection.id === hit.tree.id) ||
+        (hit.kind === "feature" && !FEATURE_TYPES[hit.feature.type].isLine && selection && selection.id === hit.feature.id));
+      if (draggable) {
+        pointerDown.drag = hit;
+        app.scene.setControlsEnabled(false); // the drag moves the handle, not the map
+      }
+    }
+  });
+
+  terrainCanvas.addEventListener("pointermove", function (event) {
+    if (!planViewOn) {
+      return;
+    }
+    pointerGround = groundAt(event);
+    if (!pointerDown) {
+      return;
+    }
+    if (Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > CLICK_TOLERANCE_PX) {
+      if (!pointerDown.moved && pointerDown.drag) {
+        rememberForUndo();
+      }
+      pointerDown.moved = true;
+    }
+    const drag = pointerDown.drag;
+    if (pointerDown.moved && drag) {
+      if (drag.kind === "vertex") {
+        drag.feature.points[drag.index] = pointerGround;
+      } else if (drag.kind === "feature") {
+        drag.feature.points[0] = pointerGround;
+      } else if (drag.kind === "tree") {
+        drag.tree.latitude = pointerGround.latitude;
+        drag.tree.longitude = pointerGround.longitude;
+      } else if (drag.kind === "ring") {
+        drag.tree.canopyDiameterFt = Math.max(2, 2 * distanceFt(drag.tree, pointerGround));
+      }
+      recomputeClearances();
+    }
+  });
+
+  window.addEventListener("pointerup", function (event) {
+    const down = pointerDown;
+    pointerDown = null;
+    if (!down) {
+      return;
+    }
+    app.scene.setControlsEnabled(true);
+    if (!planViewOn) {
+      return;
+    }
+    if (down.moved) {
+      if (down.drag) {
+        planChanged();
+      }
+      return; // without a handle, the drag moved the map
+    }
+    if (event.target === terrainCanvas) {
+      handleClick(event);
+    }
+  });
+
+  terrainCanvas.addEventListener("pointerleave", function () {
+    if (!pointerDown) {
+      pointerGround = null;
+    }
+  });
+
+  function handleClick(event) {
+    const point = groundAt(event);
+    pointerGround = point;
+    const scenario = activeScenario();
+    if (tool === "select") {
+      const hit = hitTest(pointerPosition(event));
+      selection = !hit ? null
+        : hit.kind === "tree" || hit.kind === "ring" ? { kind: "tree", id: hit.tree.id }
+        : { kind: "feature", id: hit.feature.id };
+      refresh();
+    } else if (tool === "tree") {
+      const selectedTree = selection && selection.kind === "tree" ? findTree(selection.id) : null;
+      rememberForUndo();
+      if (event.shiftKey && selectedTree) {
+        // Shift+click marks the canopy edge of the selected tree.
+        selectedTree.canopyDiameterFt = Math.max(2, 2 * distanceFt(selectedTree, point));
+      } else {
+        const tree = { id: makeId("tree"), latitude: point.latitude, longitude: point.longitude, canopyDiameterFt: plan.settings.defaultCanopyDiameterFt };
+        plan.trees.push(tree);
+        selection = { kind: "tree", id: tree.id };
+      }
+      planChanged();
+    } else if (tool === "transformer" || tool === "marker") {
+      rememberForUndo();
+      const feature = { id: makeId("feature"), type: tool, label: tool === "transformer" ? "Transformer" : "Point", points: [point] };
+      scenario.features.push(feature);
+      selection = { kind: "feature", id: feature.id };
+      tool = "select";
+      planChanged();
+    } else if (tool === "measure") {
+      tapePoints = tapePoints.length >= 2 ? [point] : tapePoints.concat([point]);
+    } else if (FEATURE_TYPES[tool] && FEATURE_TYPES[tool].isLine) {
+      if (!draftLine) {
+        draftLine = { type: tool, points: [] };
+      }
+      const last = draftLine.points[draftLine.points.length - 1];
+      if (!last || distanceFt(last, point) / FEET_PER_METER > SMALLEST_POINT_GAP_M) {
+        draftLine.points.push(point);
+      }
+      byId("planFinishButton").hidden = draftLine.points.length < 2;
+    }
+  }
+
+  terrainCanvas.addEventListener("dblclick", function (event) {
+    if (planViewOn && draftLine) {
+      event.preventDefault();
+      finishLine();
+    }
+  });
+
+  window.addEventListener("keydown", function (event) {
+    if (!planViewOn || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName || "")) {
+      return;
+    }
+    if (event.key === "Enter") {
+      finishLine();
+    } else if (event.key === "Escape") {
+      draftLine = null;
+      tapePoints = [];
+      selection = null;
+      refresh();
+    } else if (event.key === "Delete" || event.key === "Backspace") {
+      if (draftLine && draftLine.points.length) {
+        draftLine.points.pop();
+      } else {
+        deleteSelection();
+      }
+      event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+      undo();
+      event.preventDefault();
+    }
+  });
+
+  /* ---------- drawing ---------- */
+
+  const planCanvas = byId("planCanvas");
+  const context = planCanvas.getContext("2d");
+  const SEGMENT_STEPS = 24; // points drawn along each line segment, so lines follow the ground in 3D
+
+  /** Trace a line on the canvas path, following the ground between its points. Returns false when nothing is on screen. */
+  function traceLine(points) {
+    let started = false;
+    context.beginPath();
+    for (let index = 0; index < points.length - 1; index++) {
+      const from = points[index];
+      const to = points[index + 1];
+      for (let step = index === 0 ? 0 : 1; step <= SEGMENT_STEPS; step++) {
+        const fraction = step / SEGMENT_STEPS;
+        const screen = toScreen({
+          latitude: from.latitude + (to.latitude - from.latitude) * fraction,
+          longitude: from.longitude + (to.longitude - from.longitude) * fraction
+        });
+        if (!screen) {
+          started = false;
+          continue;
+        }
+        if (started) {
+          context.lineTo(screen.x, screen.y);
+        } else {
+          context.moveTo(screen.x, screen.y);
+          started = true;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Text with a dark outline, readable on any ground. */
+  function drawLabel(text, x, y, color, align) {
+    context.font = "600 13px IBM Plex Sans, Arial, sans-serif";
+    context.textAlign = align || "left";
+    context.lineWidth = 3.5;
+    context.strokeStyle = "rgba(0, 0, 0, 0.8)";
+    context.strokeText(text, x, y);
+    context.fillStyle = color || "#ffffff";
+    context.fillText(text, x, y);
+  }
+
+  function strokeLine(points, color, width, dash) {
+    traceLine(points);
+    context.lineJoin = context.lineCap = "round";
+    context.setLineDash([]);
+    context.strokeStyle = "rgba(0, 0, 0, 0.65)";
+    context.lineWidth = width + 2.5;
+    context.stroke();
+    context.setLineDash(dash || []);
+    context.strokeStyle = color;
+    context.lineWidth = width;
+    context.stroke();
+    context.setLineDash([]);
+  }
+
+  function drawFeature(feature) {
+    const type = FEATURE_TYPES[feature.type];
+    const isSelected = selection && selection.kind === "feature" && selection.id === feature.id;
+    if (type.isLine) {
+      if (feature.points.length < 2) {
+        return;
+      }
+      strokeLine(feature.points, type.color, isSelected ? 4 : 2.5, type.dash);
+      const middle = Math.floor((feature.points.length - 1) / 2);
+      const from = toScreen(feature.points[middle]);
+      const to = toScreen(feature.points[middle + 1]);
+      if (from && to) {
+        drawLabel(formatFeet(lineLengthFt(feature.points)) + (feature.label ? "  " + feature.label : ""), (from.x + to.x) / 2 + 8, (from.y + to.y) / 2 - 8, type.color);
+      }
+      if (isSelected && planViewOn) {
+        for (const point of feature.points) {
+          const screen = toScreen(point);
+          if (screen) {
+            context.fillStyle = "#ffffff";
+            context.strokeStyle = "#000000";
+            context.lineWidth = 1.5;
+            context.fillRect(screen.x - 4.5, screen.y - 4.5, 9, 9);
+            context.strokeRect(screen.x - 4.5, screen.y - 4.5, 9, 9);
+          }
+        }
+      }
+    } else {
+      const screen = toScreen(feature.points[0]);
+      if (!screen) {
+        return;
+      }
+      const half = isSelected ? 9 : 7;
+      context.fillStyle = type.color;
+      context.strokeStyle = "#000000";
+      context.lineWidth = 2;
+      context.fillRect(screen.x - half, screen.y - half, 2 * half, 2 * half);
+      context.strokeRect(screen.x - half, screen.y - half, 2 * half, 2 * half);
+      if (feature.type === "transformer") {
+        context.fillStyle = "#000000";
+        context.font = "700 11px Arial, sans-serif";
+        context.textAlign = "center";
+        context.fillText("T", screen.x, screen.y + 4);
+      }
+      drawLabel(feature.label || type.name, screen.x + half + 5, screen.y + 4, type.color);
+    }
+  }
+
+  /** A circle on the ground around a saved point, drawn through 32 projected points. */
+  function traceGroundCircle(center, radiusFt) {
+    const middle = toMeters(center);
+    const radiusM = radiusFt / FEET_PER_METER;
+    context.beginPath();
+    let started = false;
+    for (let step = 0; step <= 32; step++) {
+      const angle = step / 32 * Math.PI * 2;
+      const screen = toScreen(ground.latLonFromMeters(state.terrain, middle.eastM + Math.cos(angle) * radiusM, middle.southM + Math.sin(angle) * radiusM));
+      if (!screen) {
+        started = false;
+        continue;
+      }
+      if (started) {
+        context.lineTo(screen.x, screen.y);
+      } else {
+        context.moveTo(screen.x, screen.y);
+        started = true;
+      }
+    }
+  }
+
+  function drawTree(tree, tooClose) {
+    const trunk = toScreen(tree);
+    if (!trunk) {
+      return;
+    }
+    const isSelected = selection && selection.kind === "tree" && selection.id === tree.id;
+    const color = tooClose ? CONFLICT_COLOR : TREE_COLOR;
+    traceGroundCircle(tree, tree.canopyDiameterFt / 2);
+    context.fillStyle = tooClose ? "rgba(255, 59, 48, 0.25)" : "rgba(88, 224, 106, 0.18)";
+    context.fill();
+    context.setLineDash([]);
+    context.lineWidth = isSelected ? 3.5 : 2;
+    context.strokeStyle = color;
+    context.stroke();
+    // Dashed ring: how close a buried line may come.
+    traceGroundCircle(tree, tree.canopyDiameterFt / 2 + plan.settings.clearanceBeyondCanopyFt);
+    context.setLineDash([3, 4]);
+    context.lineWidth = 1;
+    context.stroke();
+    context.setLineDash([]);
+    context.beginPath();
+    context.arc(trunk.x, trunk.y, 2.5, 0, Math.PI * 2);
+    context.fillStyle = color;
+    context.fill();
+  }
+
+  /** A thin line from a tree to the closest point of a line, with the distance. */
+  function drawConnector(entry) {
+    const from = toScreen(entry.tree);
+    const to = toScreen(entry.closestPoint);
+    if (!from || !to) {
+      return;
+    }
+    context.beginPath();
+    context.moveTo(from.x, from.y);
+    context.lineTo(to.x, to.y);
+    context.lineWidth = 1.5;
+    context.setLineDash(entry.tooClose ? [] : [4, 4]);
+    context.strokeStyle = entry.tooClose ? CONFLICT_COLOR : "#ffffff";
+    context.stroke();
+    context.setLineDash([]);
+    drawLabel(formatFeet(entry.trunkFt), (from.x + to.x) / 2 + 5, (from.y + to.y) / 2 - 4, entry.tooClose ? "#ff8d86" : "#ffffff");
+  }
+
+  /** Redraw the plan over the terrain. Called every frame. */
+  function draw() {
+    const stage = byId("stage");
+    const width = stage.clientWidth;
+    const height = stage.clientHeight;
+    const pixelRatio = Math.min(2, window.devicePixelRatio || 1);
+    if (planCanvas.width !== Math.round(width * pixelRatio) || planCanvas.height !== Math.round(height * pixelRatio)) {
+      planCanvas.width = Math.round(width * pixelRatio);
+      planCanvas.height = Math.round(height * pixelRatio);
+    }
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    if (!state.terrain || !byId("planVisible").checked) {
+      return;
+    }
+    const scenario = activeScenario();
+
+    const treesTooClose = new Set();
+    for (const entry of clearances) {
+      entry.clearance.conflicts.forEach(function (conflict) { treesTooClose.add(conflict.tree.id); });
+    }
+    for (const tree of plan.trees) {
+      drawTree(tree, treesTooClose.has(tree.id));
+    }
+    scenario.features.forEach(drawFeature);
+
+    // For every line: its closest tree, and every tree that is too close.
+    for (const entry of clearances) {
+      const shown = new Map();
+      if (entry.clearance.nearest) {
+        shown.set(entry.clearance.nearest.tree.id, entry.clearance.nearest);
+      }
+      entry.clearance.conflicts.forEach(function (conflict) { shown.set(conflict.tree.id, conflict); });
+      shown.forEach(drawConnector);
+    }
+
+    // The line being drawn, with its length and closest tree so far.
+    if (draftLine) {
+      const type = FEATURE_TYPES[draftLine.type];
+      const points = pointerGround ? draftLine.points.concat([pointerGround]) : draftLine.points;
+      if (points.length > 1) {
+        strokeLine(points, type.color, 2.5, [6, 4]);
+      }
+      for (const point of draftLine.points) {
+        const screen = toScreen(point);
+        if (screen) {
+          context.beginPath();
+          context.arc(screen.x, screen.y, 4, 0, Math.PI * 2);
+          context.fillStyle = type.color;
+          context.fill();
+        }
+      }
+      const end = pointerGround && toScreen(pointerGround);
+      if (end && points.length > 1) {
+        let text = formatFeet(lineLengthFt(points));
+        const clearance = measureClearance(draftLine.type, points);
+        if (clearance.nearest) {
+          text += "   nearest tree " + formatFeet(clearance.nearest.trunkFt);
+        }
+        drawLabel(text, end.x + 12, end.y - 10, type.color);
+      }
+    }
+
+    // Tape measure.
+    const tape = tapePoints.length === 1 && pointerGround ? tapePoints.concat([pointerGround]) : tapePoints;
+    if (tape.length === 2) {
+      strokeLine(tape, "#ffffff", 2, [2, 3]);
+      const from = toScreen(tape[0]);
+      const to = toScreen(tape[1]);
+      if (from && to) {
+        drawLabel(formatFeet(distanceFt(tape[0], tape[1])), (from.x + to.x) / 2 + 6, (from.y + to.y) / 2 - 6);
+      }
+    }
+  }
+
+  /* ---------- controls ---------- */
+
+  byId("planViewButton").onclick = function () {
+    if (planViewOn) {
+      leavePlanView();
+    } else {
+      enterPlanView();
+    }
+  };
+  document.querySelectorAll("[data-plan-tool]").forEach(function (button) {
+    button.onclick = function () {
+      setTool(button.dataset.planTool);
+    };
+  });
+  byId("planFinishButton").onclick = finishLine;
+  byId("planUndoButton").onclick = undo;
+  byId("planPlainLight").onchange = applyLighting;
+
+  // The right panel shows either the site report or the route plan.
+  function showTab(showPlan) {
+    byId("reportTab").setAttribute("aria-selected", !showPlan);
+    byId("planTab").setAttribute("aria-selected", showPlan);
+    byId("reportPane").hidden = showPlan;
+    byId("planPane").hidden = !showPlan;
+    if (!showPlan) {
+      leavePlanView(); // terrain clicks select a site again
+      app.charts.draw();
+    }
+    refresh();
+  }
+  byId("reportTab").onclick = function () {
+    showTab(false);
+  };
+  byId("planTab").onclick = function () {
+    showTab(true);
+  };
+
+  /** A new terrain is shown: leave plan view and measure the plan against the new ground. */
+  function onTerrain() {
+    leavePlanView();
+    refresh();
+  }
+
+  refresh();
+
+  app.plan = {
+    onTerrain: onTerrain,
+    leavePlanView: leavePlanView,
+    draw: draw
+  };
+})(window.SolarLidar = window.SolarLidar || {});

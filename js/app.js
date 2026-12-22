@@ -51,6 +51,7 @@
     app.scene.buildTerrain();
     app.imagery.onTerrain(terrain);
     app.overlay.onTerrain(terrain);
+    app.plan.onTerrain(terrain);
     app.layers.updateSunPath();
     app.scene.resize();
     await app.layers.startWorker(terrain);
@@ -407,8 +408,8 @@
     if (!pointerDownAt || !state.ready || Math.hypot(event.clientX - pointerDownAt[0], event.clientY - pointerDownAt[1]) > 5) {
       return;
     }
-    if (state.aligningOverlay) {
-      return; // the click marks a landmark, see overlay.js
+    if (state.aligningOverlay || state.planViewActive) {
+      return; // the click marks a landmark or belongs to a plan tool, see overlay.js and plan.js
     }
     const cell = app.scene.pickCell(event.clientX, event.clientY);
     if (cell) {
@@ -447,6 +448,7 @@
       setMinuteOfDay(minute);
     }
     app.scene.render();
+    app.plan.draw();
   }
 
   /* ---------- startup ---------- */

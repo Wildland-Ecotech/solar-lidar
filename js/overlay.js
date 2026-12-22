@@ -13,9 +13,9 @@
   const state = app.state;
   const DEG_TO_RAD = app.DEG_TO_RAD;
   const RAD_TO_DEG = app.RAD_TO_DEG;
-  const FEET_PER_METER = 3.28084;
-  const METERS_PER_DEGREE_LATITUDE = 110574;
-  const METERS_PER_DEGREE_LONGITUDE_AT_EQUATOR = 111320;
+  const FEET_PER_METER = app.ground.FEET_PER_METER;
+  const metersFromLatLon = app.ground.metersFromLatLon;
+  const latLonFromUv = app.ground.latLonFromUv;
   const PANEL_FRACTION = 0.46;          // share of the terrain view covered by the alignment panel
   const NARROW_SCREEN_PX = 700;         // below this the panel sits under the terrain
   const SMALLEST_LANDMARK_GAP_PX = 20;  // landmarks closer than this give an unreliable scale
@@ -31,25 +31,7 @@
   /** Pan and zoom of the picture inside the alignment panel. */
   const pictureView = { scale: 1, offsetX: 0, offsetY: 0 };
 
-  /* ---------- ground coordinates ---------- */
-
-  /** Latitude and longitude of a terrain texture coordinate. */
-  function latLonFromUv(terrain, u, v) {
-    const eastM = (u - 0.5) * terrain.columns * terrain.cellWidthM;
-    const southM = (v - 0.5) * terrain.rows * terrain.cellHeightM;
-    return {
-      latitude: terrain.latitude - southM / METERS_PER_DEGREE_LATITUDE,
-      longitude: terrain.longitude + eastM / (METERS_PER_DEGREE_LONGITUDE_AT_EQUATOR * Math.cos(terrain.latitude * DEG_TO_RAD))
-    };
-  }
-
-  /** Meters east and south of the terrain center for a latitude and longitude. */
-  function metersFromLatLon(terrain, latitude, longitude) {
-    return {
-      eastM: (longitude - terrain.longitude) * METERS_PER_DEGREE_LONGITUDE_AT_EQUATOR * Math.cos(terrain.latitude * DEG_TO_RAD),
-      southM: (terrain.latitude - latitude) * METERS_PER_DEGREE_LATITUDE
-    };
-  }
+  /* ---------- placement ---------- */
 
   /**
    * Work out how the picture sits on a terrain from two landmarks.
@@ -325,6 +307,7 @@
     if (!picture || !state.terrain) {
       return;
     }
+    app.plan.leavePlanView(); // alignment uses its own top-down camera
     draft = { imagePoints: [], groundPoints: [] };
     state.aligningOverlay = true;
     byId("alignPanel").hidden = false;

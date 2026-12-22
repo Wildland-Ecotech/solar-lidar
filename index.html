@@ -157,6 +157,7 @@
   <!-- ========== Center: 3D terrain ========== -->
   <main class="map-stage" id="stage">
     <canvas id="terrainCanvas" aria-label="3D terrain with sun and shadow"></canvas>
+    <canvas id="planCanvas" aria-hidden="true"></canvas> <!-- route plan drawn over the terrain -->
     <div id="progressBar"></div>
     <div class="overlay-card terrain-tag" id="terrainTag">Loading terrain…</div>
     <!-- Overlay alignment: the picture on the right, the terrain seen from above on the left -->
@@ -181,6 +182,13 @@
 
   <!-- ========== Right panel: report for the selected site ========== -->
   <aside class="panel report-panel">
+    <div class="tab-row" role="tablist" aria-label="Right panel">
+      <button class="tab" id="reportTab" role="tab" aria-selected="true" type="button">Site report</button>
+      <button class="tab" id="planTab" role="tab" aria-selected="false" type="button">Route plan</button>
+    </div>
+
+    <!-- ----- Site report ----- -->
+    <div class="pane" id="reportPane">
     <section class="control-group" aria-labelledby="h-site">
       <h2 id="h-site">Selected site</h2>
       <div class="key-value">
@@ -241,6 +249,53 @@
     </section>
 
     <p class="method-note">Geometry only: no clouds, snow cover, trees or buildings (bare-earth elevation). The panel is taken as 2 m above the ground. USGS loads also fetch a coarse 20 km or wider surround, so distant ridges still cast shadow into the detailed area; files you open yourself have no surround. Irradiance uses a simple clear-sky model with an altitude correction and 10% diffuse light.</p>
+    </div>
+
+    <!-- ----- Route plan: drawing tools and tree clearance ----- -->
+    <div class="pane" id="planPane" hidden>
+      <section class="control-group" aria-labelledby="h-plan-view">
+        <h2 id="h-plan-view">Plan view</h2>
+        <button class="btn primary" id="planViewButton" type="button" aria-pressed="false">Open top-down plan view</button>
+        <label class="checkbox-row" for="planPlainLight">
+          <input id="planPlainLight" type="checkbox" checked> Plain lighting in plan view
+        </label>
+        <label class="checkbox-row" for="planVisible">
+          <input id="planVisible" type="checkbox" checked> Show the plan on the terrain
+        </label>
+      </section>
+
+      <section class="control-group" aria-labelledby="h-plan-tools">
+        <h2 id="h-plan-tools">Tools</h2>
+        <div class="tool-grid">
+          <button class="btn" data-plan-tool="select" aria-pressed="false" type="button">Select and move</button>
+          <button class="btn" data-plan-tool="measure" aria-pressed="false" type="button">Tape measure</button>
+          <button class="btn" data-plan-tool="trench" aria-pressed="false" type="button"><i class="swatch-trench"></i>Utility trench</button>
+          <button class="btn" data-plan-tool="secondary" aria-pressed="false" type="button"><i class="swatch-secondary"></i>Private buried line</button>
+          <button class="btn" data-plan-tool="overhead" aria-pressed="false" type="button"><i class="swatch-overhead"></i>Overhead line</button>
+          <button class="btn" data-plan-tool="boundary" aria-pressed="false" type="button"><i class="swatch-boundary"></i>Property line</button>
+          <button class="btn" data-plan-tool="transformer" aria-pressed="false" type="button"><i class="swatch-transformer"></i>Transformer</button>
+          <button class="btn" data-plan-tool="marker" aria-pressed="false" type="button"><i class="swatch-marker"></i>Labeled point</button>
+          <button class="btn" data-plan-tool="tree" aria-pressed="false" type="button"><i class="swatch-tree"></i>Mark tree</button>
+        </div>
+        <div class="status" id="planHint" role="status"></div>
+        <div class="field-row">
+          <button class="btn" id="planFinishButton" type="button" hidden>Finish line</button>
+          <button class="btn" id="planUndoButton" type="button" disabled>Undo</button>
+        </div>
+      </section>
+
+      <section class="control-group" aria-labelledby="h-plan-clearance">
+        <h2 id="h-plan-clearance">Tree clearance</h2>
+        <div class="status" id="planHeadline" role="status"></div>
+        <div class="table-scroll">
+          <table class="plan-table" id="planLines"></table>
+        </div>
+        <p class="method-note" id="planNote"></p>
+      </section>
+
+      <!-- Editor for the selected line, point or tree; filled by js/plan.js -->
+      <section class="control-group" id="planSelection" hidden></section>
+    </div>
   </aside>
 </div>
 
@@ -261,7 +316,9 @@
 <script src="js/site-analysis.js"></script>   <!-- horizon, yield, best tilt -->
 <script src="js/charts.js"></script>          <!-- horizon and monthly charts -->
 <script src="js/imagery.js"></script>         <!-- aerial imagery layer -->
+<script src="js/ground-geometry.js"></script> <!-- ground positions and plan distances -->
 <script src="js/overlay.js"></script>         <!-- image overlay and its alignment -->
+<script src="js/plan.js"></script>            <!-- route plan: drawing tools, trees, clearance -->
 <script src="js/app.js"></script>             <!-- controls, loading flow, startup -->
 </body>
 </html>

@@ -483,6 +483,125 @@ canvas.chart {
   margin: 0;
 }
 
+/* ---------- Route plan ---------- */
+
+/* The two tabs at the top of the right panel */
+.tab-row {
+  display: flex;
+  gap: 6px;
+}
+.tab {
+  flex: 1;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+  font-weight: 600;
+}
+.tab[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--panel);
+  border-color: var(--ink);
+}
+
+/* Each tab's content keeps the panel's spacing between groups */
+.pane {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* The plan drawn over the terrain; pointer events pass through to the terrain view */
+#planCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.tool-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.tool-grid .btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 7px 6px;
+  text-align: left;
+}
+.tool-grid .btn[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--panel);
+  border-color: var(--ink);
+}
+/* Color keys on the tool buttons, matching the colors drawn on the terrain */
+.tool-grid i {
+  flex: none;
+  width: 14px;
+  height: 5px;
+  border-radius: 2px;
+  outline: 1px solid rgba(0, 0, 0, 0.45);
+}
+.tool-grid i.swatch-trench { background: #ffb000; }
+.tool-grid i.swatch-secondary { background: #35d0ff; }
+.tool-grid i.swatch-overhead { background: #ff4fd8; }
+.tool-grid i.swatch-boundary { background: #ffffff; }
+.tool-grid i.swatch-transformer { background: #ffe600; height: 12px; width: 12px; }
+.tool-grid i.swatch-marker { background: #ffffff; height: 12px; width: 12px; }
+.tool-grid i.swatch-tree { background: #58e06a; height: 12px; width: 12px; border-radius: 50%; }
+
+.table-scroll {
+  overflow-x: auto;
+}
+.plan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.plan-table th,
+.plan-table td {
+  padding: 4px 5px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+.plan-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.plan-table th:first-child,
+.plan-table td:first-child {
+  text-align: left;
+  white-space: normal;
+}
+.plan-table tr.pick {
+  cursor: pointer;
+}
+
+#planSelection p {
+  margin: 0;
+  font-size: 13px;
+}
+#planSelection label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#planSelection input[type="text"] {
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
 /* ---------- Rules that replace former inline styles ---------- */
 .btn.small {
   margin-top: 6px;

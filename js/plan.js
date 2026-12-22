@@ -15,6 +15,7 @@
   const ground = app.ground;
   const FEET_PER_METER = ground.FEET_PER_METER;
   const STORAGE_KEY = "terrain-solar-study:plan:v1";
+  const VIEW_STORAGE_KEY = "terrain-solar-study:plan-view:v1";
   const UNDO_LIMIT = 60;
   const CLICK_TOLERANCE_PX = 5;     // pointer movement under this counts as a click, not a drag
   const HANDLE_REACH_PX = 10;       // how close the pointer must be to grab a handle or a line
@@ -79,6 +80,12 @@
   const undoStack = [];
 
   let planViewOn = false;
+  /**
+   * Where the plan view was last looking: { latitude, longitude, visibleHeightM }, or null.
+   * Kept as latitude and longitude so the view resumes over the same ground after
+   * a change of mode, area or page.
+   */
+  let lastPlanView = loadPlanView();
   /** Active tool: "select", "tree", "measure" or a feature type; null outside plan view. */
   let tool = null;
   /**
@@ -95,6 +102,47 @@
   let pointerGround = null;
   /** Clearance of every line of the active scenario, recomputed after each change. */
   let clearances = [];
+
+  function loadPlanView() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY));
+      return saved && isFinite(saved.latitude) && isFinite(saved.longitude) && saved.visibleHeightM > 0 ? saved : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function savePlanView() {
+    try {
+      if (lastPlanView) {
+        localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(lastPlanView));
+      }
+    } catch (error) {
+      // Without storage the view is still remembered until the page closes.
+    }
+  }
+
+  /** Note where the plan view is looking. Called every frame in plan view, so it is current when the view closes. */
+  function rememberPlanView() {
+    const view = app.scene.getPlanView();
+    if (!view) {
+      return;
+    }
+    const center = ground.latLonFromUv(state.terrain, view.u, view.v);
+    lastPlanView = { latitude: center.latitude, longitude: center.longitude, visibleHeightM: view.visibleHeightM };
+  }
+
+  /** The remembered view in the scene's terms, or undefined when it lies off the current terrain. */
+  function planViewToResume() {
+    if (!lastPlanView) {
+      return undefined;
+    }
+    const center = ground.uvFromLatLon(state.terrain, lastPlanView.latitude, lastPlanView.longitude);
+    if (center.u < 0 || center.u > 1 || center.v < 0 || center.v > 1) {
+      return undefined;
+    }
+    return { u: center.u, v: center.v, visibleHeightM: lastPlanView.visibleHeightM };
+  }
 
   function makeId(prefix) {
     return prefix + "-" + (nextId++).toString(36);
@@ -385,7 +433,7 @@
     }
     planViewOn = true;
     state.planViewActive = true;
-    app.scene.enterPlanView();
+    app.scene.enterPlanView(planViewToResume());
     applyLighting();
     if (!tool) {
       tool = "select";
@@ -403,6 +451,7 @@
     draftLine = null;
     tapePoints = [];
     pointerGround = null;
+    savePlanView();
     app.scene.exitPlanView();
     applyLighting();
     refresh();
@@ -944,6 +993,9 @@
     }
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     context.clearRect(0, 0, width, height);
+    if (planViewOn) {
+      rememberPlanView();
+    }
     if (!state.terrain || !byId("planVisible").checked) {
       return;
     }
@@ -1051,6 +1103,9 @@
   byId("planTab").onclick = function () {
     showTab(true);
   };
+
+  // Keep the view when the page closes while plan view is open.
+  window.addEventListener("pagehide", savePlanView);
 
   /** A new terrain is shown: leave plan view and measure the plan against the new ground. */
   function onTerrain() {

@@ -401,8 +401,11 @@
 
   let controlsBeforePlanView = null;
 
-  /** Switch to the plan camera: straight down, north up, rotation locked. Dragging pans, scrolling zooms. */
-  function enterPlanView() {
+  /**
+   * Switch to the plan camera: straight down, north up, rotation locked. Dragging pans, scrolling zooms.
+   * @param {object} [view] where to look, as returned by getPlanView; the whole terrain when omitted
+   */
+  function enterPlanView(view) {
     if (activeCamera === planCamera || !state.terrain) {
       return;
     }
@@ -427,11 +430,36 @@
     controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
     controls.minZoom = 0.5;
     controls.maxZoom = 400;
-    controls.target.set(0, 0, 0);
+    let centerX = 0;
+    let centerZ = 0;
+    if (view) {
+      centerX = (view.u - 0.5) * worldWidth;
+      centerZ = (view.v - 0.5) * worldDepth;
+      planCamera.zoom = Math.max(controls.minZoom, Math.min(controls.maxZoom, planViewHeight / (view.visibleHeightM * worldUnitsPerMeter)));
+      planCamera.updateProjectionMatrix();
+    }
+    controls.target.set(centerX, 0, centerZ);
     // A hair south of straight overhead keeps north at the top of the screen.
-    planCamera.position.set(0, PLAN_CAMERA_HEIGHT, PLAN_CAMERA_HEIGHT * 2e-6);
+    planCamera.position.set(centerX, PLAN_CAMERA_HEIGHT, centerZ + PLAN_CAMERA_HEIGHT * 2e-6);
     activeCamera = planCamera;
     controls.update();
+  }
+
+  /**
+   * Where the plan view is looking, or null outside plan view.
+   * @returns {{u: number, v: number, visibleHeightM: number}|null} the view's center as
+   *   terrain texture coordinates, and the ground distance from its top to its bottom edge
+   */
+  function getPlanView() {
+    if (activeCamera !== planCamera) {
+      return null;
+    }
+    const terrain = state.terrain;
+    return {
+      u: controls.target.x / (terrain.columns * terrain.cellWidthM * worldUnitsPerMeter) + 0.5,
+      v: controls.target.z / (terrain.rows * terrain.cellHeightM * worldUnitsPerMeter) + 0.5,
+      visibleHeightM: planViewHeight / planCamera.zoom / worldUnitsPerMeter
+    };
   }
 
   /** Return to the orbit camera where it was left. */
@@ -802,6 +830,7 @@
     setMarkers: setMarkers,
     enterPlanView: enterPlanView,
     exitPlanView: exitPlanView,
+    getPlanView: getPlanView,
     planViewPoint: planViewPoint,
     groundToScreen: groundToScreen,
     setFlatLight: setFlatLight,

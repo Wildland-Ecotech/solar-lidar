@@ -129,6 +129,9 @@
    * a change of mode, area or page.
    */
   let lastPlanView = loadPlanView();
+  /** True when the page was last closed with plan view open; plan view then reopens with the first terrain. */
+  const reopenPlanViewAtStart = !!(lastPlanView && lastPlanView.open);
+  let awaitingFirstTerrain = true;
   /**
    * Active tool: "select", "tree", "measure" or a feature type; null when no tool is in use.
    * Every tool works in plan view. The tree tool also works in the 3D view, where
@@ -168,7 +171,8 @@
   function savePlanView() {
     try {
       if (lastPlanView) {
-        localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(lastPlanView));
+        // "open" records whether plan view is showing, so a refresh returns to it.
+        localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(Object.assign({}, lastPlanView, { open: planViewOn })));
       }
     } catch (error) {
       // Without storage the view is still remembered until the page closes.
@@ -734,10 +738,10 @@
       return;
     }
     if (planViewOn) {
+      planViewOn = false;
       savePlanView();
       app.scene.exitPlanView();
     }
-    planViewOn = false;
     tool = keepTool ? "tree" : null;
     state.planViewActive = keepTool;
     draftLine = null;
@@ -1569,9 +1573,18 @@
   // Keep the view when the page closes while plan view is open.
   window.addEventListener("pagehide", savePlanView);
 
-  /** A new terrain is shown: leave plan view and measure the plan against the new ground. */
+  /**
+   * A new terrain is shown: leave plan view and measure the plan against the new ground.
+   * The first terrain after the page opens returns to plan view if it was open when the page closed.
+   */
   function onTerrain() {
+    const reopen = awaitingFirstTerrain && reopenPlanViewAtStart;
+    awaitingFirstTerrain = false;
     leavePlanView();
+    if (reopen) {
+      showTab(true);
+      enterPlanView();
+    }
     refresh();
   }
 

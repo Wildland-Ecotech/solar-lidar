@@ -446,6 +446,50 @@
   }
 
   /**
+   * Where the 3D orbit camera is looking and from where, tied to the ground so it
+   * can be restored later or on another terrain covering the same place. In plan
+   * view this is the orbit camera as it was left.
+   * @returns {object|null} u, v: the point looked at, as terrain texture coordinates;
+   *   targetHeightM: its height above the terrain's middle elevation;
+   *   offsetM: the camera's position from that point, [east, up, south] in meters
+   */
+  function getOrbitView() {
+    const terrain = state.terrain;
+    if (!terrain || !terrainMesh) {
+      return null;
+    }
+    const target = controlsBeforePlanView ? controlsBeforePlanView.target : controls.target;
+    const position = controlsBeforePlanView ? controlsBeforePlanView.position : camera.position;
+    return {
+      u: target.x / (terrain.columns * terrain.cellWidthM * worldUnitsPerMeter) + 0.5,
+      v: target.z / (terrain.rows * terrain.cellHeightM * worldUnitsPerMeter) + 0.5,
+      targetHeightM: target.y / worldUnitsPerMeter,
+      offsetM: [
+        (position.x - target.x) / worldUnitsPerMeter,
+        (position.y - target.y) / worldUnitsPerMeter,
+        (position.z - target.z) / worldUnitsPerMeter
+      ]
+    };
+  }
+
+  /** Put the 3D orbit camera back where getOrbitView found it. Ignored in plan view. */
+  function setOrbitView(view) {
+    const terrain = state.terrain;
+    if (activeCamera !== camera || !terrain) {
+      return;
+    }
+    controls.target.set(
+      (view.u - 0.5) * terrain.columns * terrain.cellWidthM * worldUnitsPerMeter,
+      view.targetHeightM * worldUnitsPerMeter,
+      (view.v - 0.5) * terrain.rows * terrain.cellHeightM * worldUnitsPerMeter);
+    camera.position.set(
+      controls.target.x + view.offsetM[0] * worldUnitsPerMeter,
+      controls.target.y + view.offsetM[1] * worldUnitsPerMeter,
+      controls.target.z + view.offsetM[2] * worldUnitsPerMeter);
+    controls.update();
+  }
+
+  /**
    * Where the plan view is looking, or null outside plan view.
    * @returns {{u: number, v: number, visibleHeightM: number}|null} the view's center as
    *   terrain texture coordinates, and the ground distance from its top to its bottom edge
@@ -831,6 +875,8 @@
     enterPlanView: enterPlanView,
     exitPlanView: exitPlanView,
     getPlanView: getPlanView,
+    getOrbitView: getOrbitView,
+    setOrbitView: setOrbitView,
     planViewPoint: planViewPoint,
     groundToScreen: groundToScreen,
     setFlatLight: setFlatLight,

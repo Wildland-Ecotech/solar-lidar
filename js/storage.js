@@ -4,6 +4,7 @@
   "use strict";
 
   const SETTINGS_KEY = "terrain-solar-study:v1";
+  const VIEW_KEY = "terrain-solar-study:view:v1";
   // Elevation: "terrain" holds stitched areas and "tiles" holds downloaded tiles;
   // "meta" and "tmeta" hold the save time of each entry.
   const ELEVATION_DATABASE = { name: "terrain-solar-study", version: 3, stores: ["terrain", "meta", "tiles", "tmeta"] };
@@ -50,6 +51,32 @@
       }));
     } catch (error) {
       // Storage refused (private window, quota): the page works without saved settings.
+    }
+  };
+
+  /* ---------- last 3D view ---------- */
+
+  /**
+   * The saved 3D camera view, or null: { latitude, longitude, targetHeightM, offsetM }.
+   * The point looked at is kept as latitude and longitude, see scene.getOrbitView for the rest.
+   */
+  storage.loadView = function () {
+    try {
+      const view = JSON.parse(localStorage.getItem(VIEW_KEY));
+      const valid = view && isFinite(view.latitude) && isFinite(view.longitude) && isFinite(view.targetHeightM) &&
+        Array.isArray(view.offsetM) && view.offsetM.length === 3 && view.offsetM.every(isFinite);
+      return valid ? view : null;
+    } catch (error) {
+      return null;
+    }
+  };
+
+  /** Save the 3D camera view. */
+  storage.saveView = function (view) {
+    try {
+      localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+    } catch (error) {
+      // Without storage the page opens at its starting view.
     }
   };
 

@@ -51,6 +51,7 @@
     app.scene.buildTerrain();
     app.imagery.onTerrain(terrain);
     app.overlay.onTerrain(terrain);
+    restoreView(terrain); // before the plan hook, which may reopen plan view on top of it
     app.plan.onTerrain(terrain);
     app.layers.updateSunPath();
     app.scene.resize();
@@ -63,6 +64,48 @@
       app.layers.computeMap();
     }
   }
+
+  /* ---------- remembering the 3D view ---------- */
+
+  /** The view last written to storage, as text, to skip writes when nothing moved. */
+  let savedViewText = "";
+  /** The saved view is restored once, with the first terrain after the page opens. */
+  let viewRestored = false;
+
+  /**
+   * Look at the same ground, from the same angle and distance, as when the page
+   * was last closed. Later terrain changes in the same visit leave the camera alone.
+   */
+  function restoreView(terrain) {
+    if (viewRestored) {
+      return;
+    }
+    viewRestored = true;
+    const saved = storage.loadView();
+    if (!saved) {
+      return;
+    }
+    const target = app.ground.uvFromLatLon(terrain, saved.latitude, saved.longitude);
+    if (target.u < 0 || target.u > 1 || target.v < 0 || target.v > 1) {
+      return; // the saved view belongs to ground outside this terrain
+    }
+    app.scene.setOrbitView({ u: target.u, v: target.v, targetHeightM: saved.targetHeightM, offsetM: saved.offsetM });
+  }
+
+  /** Save the 3D camera view if it changed. Called about once a second and when the page closes. */
+  function saveView() {
+    const view = app.scene.getOrbitView();
+    if (!view || !state.ready) {
+      return;
+    }
+    const target = app.ground.latLonFromUv(state.terrain, view.u, view.v);
+    const text = JSON.stringify({ latitude: target.latitude, longitude: target.longitude, targetHeightM: view.targetHeightM, offsetM: view.offsetM });
+    if (text !== savedViewText) {
+      savedViewText = text;
+      storage.saveView(JSON.parse(text));
+    }
+  }
+  window.addEventListener("pagehide", saveView);
 
   /* ---------- loading from USGS ---------- */
 
@@ -428,8 +471,13 @@
   /* ---------- animation loop ---------- */
 
   let lastPlayStep = 0;
+  let lastViewSave = 0;
   function frame(timestamp) {
     requestAnimationFrame(frame);
+    if (timestamp - lastViewSave > 1000) {
+      lastViewSave = timestamp;
+      saveView();
+    }
     // "Play day": advance five minutes about 25 times a second, once the previous shadow is done.
     if (state.playing && state.ready && timestamp - lastPlayStep > 40 && !app.layers.isLiveBusy()) {
       lastPlayStep = timestamp;

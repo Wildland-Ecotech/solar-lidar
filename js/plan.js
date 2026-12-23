@@ -120,7 +120,10 @@
 
   let plan = loadPlan();
   let nextId = Date.now();
+  /** Earlier states of the plan, newest last, for Undo. Kept until the page closes. */
   const undoStack = [];
+  /** States taken back by Undo, newest last, for Redo. Emptied by any new change. */
+  const redoStack = [];
 
   let planViewOn = false;
   /**
@@ -231,6 +234,7 @@
     if (undoStack.length > UNDO_LIMIT) {
       undoStack.shift();
     }
+    redoStack.length = 0; // a new change starts a new history; the undone steps no longer follow from it
   }
 
   /** The plan changed: save it, recompute clearances and refresh the panel. */
@@ -239,12 +243,27 @@
     refresh();
   }
 
+  /** Step back to the plan as it was before the last change. */
   function undo() {
     const previous = undoStack.pop();
     if (!previous) {
       return;
     }
+    redoStack.push(JSON.stringify(plan));
     plan = JSON.parse(previous);
+    selection = null;
+    draftLine = null;
+    planChanged();
+  }
+
+  /** Step forward again after an Undo. */
+  function redo() {
+    const next = redoStack.pop();
+    if (!next) {
+      return;
+    }
+    undoStack.push(JSON.stringify(plan));
+    plan = JSON.parse(next);
     selection = null;
     draftLine = null;
     planChanged();
@@ -697,6 +716,7 @@
       : TOOL_HINTS[tool] || (draftLine && draftLine.editingId ? EDIT_LINE_HINT : LINE_HINT);
     byId("planFinishButton").hidden = !(draftLine && draftLine.points.length > 1);
     byId("planUndoButton").disabled = !undoStack.length;
+    byId("planRedoButton").disabled = !redoStack.length;
     renderClearance();
     renderQuantities();
     renderSelection();
@@ -1136,7 +1156,14 @@
       }
       event.preventDefault();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-      undo();
+      if (event.shiftKey) {
+        redo();
+      } else {
+        undo();
+      }
+      event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+      redo();
       event.preventDefault();
     }
   });
@@ -1549,6 +1576,7 @@
   });
   byId("planFinishButton").onclick = finishLine;
   byId("planUndoButton").onclick = undo;
+  byId("planRedoButton").onclick = redo;
   byId("planPlainLight").onchange = applyLighting;
 
   // The right panel shows either the site report or the route plan.

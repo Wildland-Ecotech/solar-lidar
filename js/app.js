@@ -440,6 +440,8 @@
     }
   };
 
+  byId("resetViewButton").onclick = app.scene.resetView;
+
   /* ---------- picking a site on the terrain ---------- */
 
   // A click selects a site; a drag orbits the camera. Movement under 5 pixels counts as a click.

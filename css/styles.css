@@ -306,6 +306,19 @@ input[type=range] {
   top: 16px;
   left: 16px;
 }
+/* Button at the top right of the terrain view */
+.view-reset {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: auto;
+  margin: 0;
+  padding: 6px 12px;
+  background: var(--panel);
+}
+.terrain-tag {
+  max-width: calc(100% - 150px);
+}
 .terrain-tag.sample {
   border-color: var(--accent);
 }

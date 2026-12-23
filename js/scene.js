@@ -32,9 +32,10 @@
 
   const controls = new THREE.OrbitControls(camera, canvas);
   controls.maxPolarAngle = Math.PI / 2 - 0.02; // stay above the ground
-  controls.minDistance = 1.5;
+  controls.minDistance = 0.4; // closest approach to the point being looked at, in world units
   controls.maxDistance = 600;
   controls.enableDamping = true;
+  controls.screenSpacePanning = false; // panning slides over the ground instead of lifting the view
   controls.dampingFactor = 0.12;
 
   /* ---------- terrain material ---------- */
@@ -487,6 +488,10 @@
       controls.target.y + view.offsetM[1] * worldUnitsPerMeter,
       controls.target.z + view.offsetM[2] * worldUnitsPerMeter);
     controls.update();
+    // A view saved with its target in mid-air is repaired; one that shows no terrain is dropped.
+    if (!retargetToGround(true)) {
+      resetView();
+    }
   }
 
   /**
@@ -812,6 +817,63 @@
 
   const raycaster = new THREE.Raycaster();
 
+  /* ---------- keeping the orbit point on the ground ----------
+     The camera orbits and zooms toward one point, its target. Zooming stops at the
+     target, so a target above the terrain leaves the camera stuck in mid-air, and
+     one below it lets the camera sink through the ground. After every movement the
+     target is therefore moved to the ground at the center of the view. The camera
+     does not move, so nothing changes on screen. */
+
+  const screenPoint = new THREE.Vector2();
+  let retargetTimer = 0;
+  /** Screen heights tried for a saved view whose center shows sky: center, then lower. */
+  const RETARGET_SCREEN_HEIGHTS = [0, -0.3, -0.6, -0.9];
+
+  /**
+   * Move the orbit target to the terrain point at the center of the 3D view, if there is one.
+   * @param {boolean} [searchBelowCenter] when the center shows no terrain, use the first
+   *   terrain found lower in the view. This turns the camera, so it is for restoring a
+   *   saved view only.
+   * @returns {boolean} true when the target is now on the ground
+   */
+  function retargetToGround(searchBelowCenter) {
+    if (activeCamera !== camera || !terrainMesh || controlsBeforeTopDown) {
+      return false; // plan view and overlay alignment manage their own target
+    }
+    camera.updateMatrixWorld();
+    const heights = searchBelowCenter ? RETARGET_SCREEN_HEIGHTS : [0];
+    for (let i = 0; i < heights.length; i++) {
+      raycaster.setFromCamera(screenPoint.set(0, heights[i]), camera);
+      const hit = raycaster.intersectObject(terrainMesh)[0];
+      if (hit) {
+        controls.target.copy(hit.point);
+        controls.update();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Wait until the movement has settled, so a string of scroll steps costs one lookup.
+  controls.addEventListener("end", function () {
+    clearTimeout(retargetTimer);
+    retargetTimer = setTimeout(retargetToGround, 350);
+  });
+
+  /** Return to the starting view: the whole terrain, in plan view or in 3D. */
+  function resetView() {
+    if (activeCamera === planCamera) {
+      planCamera.zoom = 1;
+      planCamera.updateProjectionMatrix();
+      controls.target.set(0, 0, 0);
+      planCamera.position.set(0, PLAN_CAMERA_HEIGHT, PLAN_CAMERA_HEIGHT * 2e-6);
+    } else {
+      controls.target.set(0, 0, 0);
+      camera.position.set(-95, 120, 175);
+    }
+    controls.update();
+  }
+
   /**
    * Terrain point under a screen position, or null when the pointer misses the terrain.
    * @returns {{u: number, v: number}|null} texture coordinates: u runs west to east, v north to south
@@ -876,6 +938,7 @@
     exitPlanView: exitPlanView,
     getPlanView: getPlanView,
     getOrbitView: getOrbitView,
+    resetView: resetView,
     setOrbitView: setOrbitView,
     planViewPoint: planViewPoint,
     groundToScreen: groundToScreen,

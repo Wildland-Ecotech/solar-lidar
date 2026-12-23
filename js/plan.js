@@ -1,5 +1,5 @@
-/* Route plan: lines, points and trees drawn on the terrain, and the clearance
-   between them.
+/* Route plan: lines, points and trees drawn on the terrain, the clearance
+   between them, and the quantities each line needs.
 
    Drawing happens in plan view, a true top-down map. The plan is also shown in
    the 3D view, following the ground. Everything is saved as latitude and
@@ -13,6 +13,8 @@
   const byId = app.byId;
   const state = app.state;
   const ground = app.ground;
+  const planQuantities = app.planQuantities;
+  const planCosts = app.planCosts;
   const FEET_PER_METER = ground.FEET_PER_METER;
   const STORAGE_KEY = "terrain-solar-study:plan:v1";
   const VIEW_STORAGE_KEY = "terrain-solar-study:plan-view:v1";
@@ -24,14 +26,15 @@
   /** What can be drawn. Lines have two or more points; the rest have one. */
   const FEATURE_TYPES = {
     trench: { name: "Utility trench", color: "#ffb000", isLine: true, isBuried: true },
-    secondary: { name: "Private buried line", color: "#35d0ff", isLine: true, isBuried: true, dash: [10, 5] },
-    overhead: { name: "Overhead line", color: "#ff4fd8", isLine: true },
+    secondary: { name: "Private buried line", color: "#35d0ff", isLine: true, isBuried: true, hasElectrical: true, dash: [10, 5] },
+    overhead: { name: "Overhead line", color: "#ff4fd8", isLine: true, isOverhead: true },
     boundary: { name: "Property line", color: "#ffffff", isLine: true, dash: [8, 6], ignoresTrees: true },
     transformer: { name: "Transformer", color: "#ffe600" },
     marker: { name: "Labeled point", color: "#ffffff" }
   };
   const TREE_COLOR = "#58e06a";
   const CONFLICT_COLOR = "#ff5147";
+  const VOLTAGE_DROP_WARNING_PERCENT = 3; // drops above this are marked
 
   const TOOL_HINTS = {
     select: "Click a line, point or tree to select it. On a selected line: drag a square to move a corner, drag a round handle to add one, click a corner and press Delete to remove it. Drag elsewhere to move the map.",
@@ -40,13 +43,16 @@
     transformer: "Click where the transformer would sit.",
     marker: "Click to place a labeled point."
   };
+  const TREE_3D_HINT = "Marking trees in the 3D view: click each tree trunk, drag to turn the view. Click a marked tree to select it, then size it with the slider or Shift+click its canopy edge. Esc stops.";
   const LINE_HINT = "Click to add points. Double-click or press Enter to finish, Esc to cancel. Drag to move the map.";
   const EDIT_LINE_HINT = "Editing the selected line: click to add points at the end nearer your first click. Backspace removes the last point. Double-click or Enter saves, Esc cancels.";
 
   /* ---------- the plan ----------
      plan.trees:     [{ id, latitude, longitude, canopyDiameterFt }], shared by every scenario
-     plan.scenarios: [{ id, name, features: [{ id, type, label, points: [{ latitude, longitude }] }] }]
-     plan.settings:  clearance rules, in feet */
+     plan.scenarios: [{ id, name, features: [{ id, type, label, points: [{ latitude, longitude }], electrical }] }]
+                     electrical, on private buried lines only: { volts, amps, conductorId }
+     plan.settings:  clearance rules, allowances and electrical defaults
+     plan.rates:     dollar rates for the rough cost, see plan-costs.js */
 
   function newPlan() {
     return {
@@ -54,19 +60,56 @@
       settings: {
         clearanceBeyondCanopyFt: 10, // buried lines stay this far outside every canopy
         overheadEasementFt: 20,      // canopies stay out of this corridor around overhead lines
-        defaultCanopyDiameterFt: 16
+        undergroundEasementFt: 10,   // corridor shown around utility trenches
+        defaultCanopyDiameterFt: 16,
+        maxPoleSpanFt: 290,          // longest overhead span between poles
+        conduitEndAllowanceFt: 5,    // extra conduit at each end of a trench, for sweeps and risers
+        cableEndAllowanceFt: 10,     // extra cable at each end, beyond the conduit, to reach the terminations
+        wastePercent: 5,             // added to conduit and cable purchase lengths
+        defaultVolts: 240,           // starting values for the voltage drop of a new private line
+        defaultAmps: 48,
+        defaultConductorId: "al-4/0"
       },
+      rates: Object.assign({}, planCosts.DEFAULT_RATES),
       trees: [],
       scenarios: [{ id: "scenario-1", name: "Scenario 1", features: [] }],
       activeScenarioId: "scenario-1"
     };
   }
 
+  /**
+   * Check that an object read from storage or a file is a plan, and fill in any
+   * settings and rates it lacks, so plans saved by earlier versions still open.
+   * @returns {object|null} the plan, or null when the object is not one
+   */
+  function normalizePlan(candidate) {
+    const isPoint = function (point) {
+      return point && isFinite(point.latitude) && isFinite(point.longitude);
+    };
+    if (!candidate || !Array.isArray(candidate.trees) || !Array.isArray(candidate.scenarios) || !candidate.scenarios.length) {
+      return null;
+    }
+    const scenariosValid = candidate.scenarios.every(function (scenario) {
+      return scenario && scenario.id && Array.isArray(scenario.features) && scenario.features.every(function (feature) {
+        return feature && FEATURE_TYPES[feature.type] && Array.isArray(feature.points) && feature.points.length > 0 && feature.points.every(isPoint);
+      });
+    });
+    if (!scenariosValid || !candidate.trees.every(function (tree) { return isPoint(tree) && tree.canopyDiameterFt > 0; })) {
+      return null;
+    }
+    const defaults = newPlan();
+    candidate.settings = Object.assign(defaults.settings, candidate.settings || {});
+    candidate.rates = Object.assign(defaults.rates, candidate.rates || {});
+    if (!candidate.scenarios.some(function (scenario) { return scenario.id === candidate.activeScenarioId; })) {
+      candidate.activeScenarioId = candidate.scenarios[0].id;
+    }
+    return candidate;
+  }
+
   function loadPlan() {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (saved && Array.isArray(saved.trees) && Array.isArray(saved.scenarios) && saved.scenarios.length) {
-        saved.settings = Object.assign(newPlan().settings, saved.settings || {});
+      const saved = normalizePlan(JSON.parse(localStorage.getItem(STORAGE_KEY)));
+      if (saved) {
         return saved;
       }
     } catch (error) {
@@ -86,7 +129,11 @@
    * a change of mode, area or page.
    */
   let lastPlanView = loadPlanView();
-  /** Active tool: "select", "tree", "measure" or a feature type; null outside plan view. */
+  /**
+   * Active tool: "select", "tree", "measure" or a feature type; null when no tool is in use.
+   * Every tool works in plan view. The tree tool also works in the 3D view, where
+   * tilting the camera can make trees in the imagery easier to tell from their shadows.
+   */
   let tool = null;
   /**
    * Line being drawn: { type, points }, or null. When an existing line is being
@@ -100,8 +147,14 @@
   let tapePoints = [];
   /** Ground point under the pointer in plan view: { latitude, longitude }, or null. */
   let pointerGround = null;
+  /** Functions to call after every refresh, so other panels stay current. See onRefresh. */
+  const refreshListeners = [];
   /** Clearance of every line of the active scenario, recomputed after each change. */
   let clearances = [];
+  /** Every measured line of the active scenario: { feature, type, clearance, measured }. */
+  let activeEntries = [];
+  /** Quantities of every line of the active scenario, by feature id. See plan-quantities.js. */
+  let quantities = new Map();
 
   function loadPlanView() {
     try {
@@ -247,12 +300,66 @@
     return result;
   }
 
+  /** Voltage, current and conductor of a line that carries them; the plan defaults until edited. */
+  function electricalOf(feature) {
+    if (!FEATURE_TYPES[feature.type].hasElectrical) {
+      return null;
+    }
+    return feature.electrical || { volts: plan.settings.defaultVolts, amps: plan.settings.defaultAmps, conductorId: plan.settings.defaultConductorId };
+  }
+
+  /** Quantities of one line of a scenario: lengths, materials, poles, crossings, voltage drop. */
+  function measureQuantities(scenario, type, points, electrical) {
+    const featureType = FEATURE_TYPES[type];
+    const propertyLines = scenario.features
+      .filter(function (feature) { return feature.type === "boundary" && feature.points.length > 1; })
+      .map(function (feature) { return feature.points.map(toMeters); });
+    return planQuantities.measureLine(state.terrain, {
+      isBuried: !!featureType.isBuried,
+      isOverhead: !!featureType.isOverhead,
+      points: points.map(toMeters),
+      electrical: electrical
+    }, type === "boundary" ? [] : propertyLines, plan.settings);
+  }
+
+  /**
+   * Measure every line of a scenario against the current terrain and trees.
+   * @returns {object[]} { feature, type, clearance, measured } per line; empty without terrain
+   */
+  function measureScenario(scenario) {
+    if (!state.terrain) {
+      return [];
+    }
+    return scenario.features
+      .filter(function (feature) { return FEATURE_TYPES[feature.type].isLine && feature.points.length > 1; })
+      .map(function (feature) {
+        return {
+          feature: feature,
+          type: feature.type,
+          clearance: measureClearance(feature.type, feature.points),
+          measured: measureQuantities(scenario, feature.type, feature.points, electricalOf(feature))
+        };
+      });
+  }
+
+  /** Totals and rough cost of a scenario from its measured lines. */
+  function summarizeScenario(scenario, entries) {
+    const transformers = scenario.features.filter(function (feature) { return feature.type === "transformer"; }).length;
+    const totals = planCosts.totalsOf(entries, transformers);
+    return { totals: totals, price: planCosts.priceOf(totals, plan.rates) };
+  }
+
+  /** Recompute the clearances and quantities of every line of the active scenario. */
   function recomputeClearances() {
-    clearances = state.terrain
-      ? activeScenario().features
-        .filter(function (feature) { return FEATURE_TYPES[feature.type].isLine && feature.points.length > 1; })
-        .map(function (feature) { return { feature: feature, clearance: measureClearance(feature.type, feature.points) }; })
-      : [];
+    activeEntries = measureScenario(activeScenario());
+    clearances = activeEntries;
+    quantities = new Map(activeEntries.map(function (entry) { return [entry.feature.id, entry.measured]; }));
+  }
+
+  /** Length of a line over the ground, feet. */
+  function groundLengthFt(feature) {
+    const measured = quantities.get(feature.id);
+    return measured ? measured.groundFt : lineLengthFt(feature.points);
   }
 
   /* ---------- panel ---------- */
@@ -283,7 +390,7 @@
       const feature = findFeature(selection.id);
       const type = FEATURE_TYPES[feature.type];
       const summary = document.createElement("p");
-      summary.textContent = type.name + (type.isLine ? ", " + formatFeet(lineLengthFt(feature.points)) + ", " + feature.points.length + " points" : "");
+      summary.textContent = type.name + (type.isLine ? ", " + feature.points.length + " points" : "");
       const label = document.createElement("label");
       label.htmlFor = "planLabelInput";
       label.textContent = "Label";
@@ -297,6 +404,13 @@
       };
       label.appendChild(input);
       box.append(summary, label);
+      const measured = quantities.get(feature.id);
+      if (measured) {
+        box.appendChild(lineDetails(feature, measured));
+      }
+      if (measured && type.hasElectrical) {
+        box.appendChild(electricalEditor(feature));
+      }
       if (type.isLine) {
         const resume = document.createElement("button");
         resume.className = "btn";
@@ -342,6 +456,165 @@
     box.appendChild(remove);
   }
 
+  /** A two-column list of one line's lengths and materials. */
+  function lineDetails(feature, measured) {
+    const type = FEATURE_TYPES[feature.type];
+    const list = document.createElement("div");
+    list.className = "key-value";
+    const add = function (name, value) {
+      const key = document.createElement("span");
+      key.textContent = name;
+      const text = document.createElement("b");
+      text.textContent = value;
+      list.append(key, text);
+    };
+    const extraPercent = measured.mapFt > 0 ? (measured.groundFt / measured.mapFt - 1) * 100 : 0;
+    add("Map length", formatFeet(measured.mapFt));
+    add("Ground length", formatFeet(measured.groundFt) + " (+" + extraPercent.toFixed(1) + "%)");
+    add("Steepest grade", Math.round(measured.steepestGradePercent) + "%");
+    if (type.isBuried) {
+      add("Trench", formatFeet(measured.trenchFt));
+      add("Conduit to buy", formatFeet(measured.conduitFt));
+      add("Cable to buy", formatFeet(measured.cableFt));
+    } else if (type.isOverhead) {
+      add("Wire to buy", formatFeet(measured.cableFt));
+      add("New poles", String(measured.poles.count));
+      add("Guy wires", String(measured.guys));
+    }
+    if (feature.type !== "boundary") {
+      add("Property lines crossed", String(measured.crossings));
+    }
+    return list;
+  }
+
+  /** Inputs for the voltage, current and conductor of a private line, with the resulting drop. */
+  function electricalEditor(feature) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "control-group";
+    const result = document.createElement("div");
+    const showResult = function () {
+      const voltage = quantities.get(feature.id).voltage;
+      const high = voltage.dropPercent > VOLTAGE_DROP_WARNING_PERCENT;
+      result.className = "status" + (high ? " warn" : "");
+      result.textContent = "Voltage drop at full load: " + voltage.dropVolts.toFixed(1) + " V (" + voltage.dropPercent.toFixed(1) + "%) over " +
+        formatFeet(quantities.get(feature.id).circuitFt) + " each way." +
+        (high ? " Above " + VOLTAGE_DROP_WARNING_PERCENT + "%: use a larger conductor, a higher voltage or a shorter run." : "");
+    };
+    const change = function (field, value) {
+      if (!feature.electrical) {
+        feature.electrical = electricalOf(feature);
+      }
+      feature.electrical[field] = value;
+      savePlan();
+      recomputeClearances();
+      showResult();
+      renderQuantities();
+    };
+    const numberField = function (text, field, step) {
+      const label = document.createElement("label");
+      label.htmlFor = "planElectrical-" + field;
+      label.textContent = text;
+      const input = document.createElement("input");
+      input.type = "number";
+      input.id = "planElectrical-" + field;
+      input.min = 0;
+      input.step = step;
+      input.value = electricalOf(feature)[field];
+      input.onpointerdown = input.onkeydown = function () {
+        if (!input.dataset.remembered) {
+          rememberForUndo();
+          input.dataset.remembered = "1";
+        }
+      };
+      input.oninput = function () {
+        const value = parseFloat(input.value);
+        if (value > 0) {
+          change(field, value);
+        }
+      };
+      label.appendChild(input);
+      return label;
+    };
+    const row = document.createElement("div");
+    row.className = "field-row";
+    row.append(numberField("Volts", "volts", 1), numberField("Amps", "amps", 0.5));
+    const conductorLabel = document.createElement("label");
+    conductorLabel.htmlFor = "planElectrical-conductor";
+    conductorLabel.textContent = "Conductor";
+    const select = document.createElement("select");
+    select.id = "planElectrical-conductor";
+    for (const conductor of planQuantities.CONDUCTORS) {
+      const option = document.createElement("option");
+      option.value = conductor.id;
+      option.textContent = conductor.name;
+      select.appendChild(option);
+    }
+    select.value = electricalOf(feature).conductorId;
+    select.onchange = function () {
+      rememberForUndo();
+      change("conductorId", select.value);
+    };
+    conductorLabel.appendChild(select);
+    wrapper.append(row, conductorLabel, result);
+    showResult();
+    return wrapper;
+  }
+
+  /** Fill the "Lengths and materials" section: one row per line, then totals for the scenario. */
+  function renderQuantities() {
+    const table = byId("planQuantities");
+    const totalsBox = byId("planTotals");
+    table.textContent = "";
+    totalsBox.textContent = "";
+    const scenario = activeScenario();
+    const lines = scenario.features.filter(function (feature) { return quantities.has(feature.id) && feature.type !== "boundary"; });
+    if (lines.length) {
+      tableRow(table, ["Line", "Ground", "Cable", "Drop"], true);
+    }
+    for (const feature of lines) {
+      const measured = quantities.get(feature.id);
+      const type = FEATURE_TYPES[feature.type];
+      const row = tableRow(table, [
+        feature.label || type.name,
+        formatFeet(measured.groundFt),
+        formatFeet(measured.cableFt),
+        measured.voltage ? measured.voltage.dropPercent.toFixed(1) + "%" : "–"
+      ]);
+      row.className = "pick" + (measured.voltage && measured.voltage.dropPercent > VOLTAGE_DROP_WARNING_PERCENT ? " high" : "");
+      row.onclick = function () {
+        selection = { kind: "feature", id: feature.id };
+        refresh();
+      };
+    }
+    // Totals for the scenario, each with its rough cost.
+    const summary = summarizeScenario(scenario, activeEntries);
+    const addTotal = function (name, value) {
+      const key = document.createElement("span");
+      key.textContent = name;
+      const text = document.createElement("b");
+      text.textContent = value;
+      totalsBox.append(key, text);
+    };
+    for (const item of summary.price.items) {
+      const quantity = item.unit === "ft" ? formatFeet(item.quantity) : String(item.quantity);
+      addTotal(item.label, quantity + " · " + planCosts.formatDollars(item.cost));
+    }
+    if (lines.length) {
+      addTotal("Property lines crossed", String(summary.totals.crossings));
+    }
+    if (summary.price.items.length) {
+      addTotal("Rough cost", planCosts.formatDollars(summary.price.total));
+    }
+    byId("planQuantitiesNote").textContent = lines.length
+      ? "Ground is the length along the slope; overhead wire is measured pole to pole. Conduit adds " + plan.settings.conduitEndAllowanceFt + " ft per end, cable a further " +
+        plan.settings.cableEndAllowanceFt + " ft per end, and both add " + plan.settings.wastePercent + "% waste. Poles are spaced at most " +
+        plan.settings.maxPoleSpanFt + " ft apart; the first point of an overhead line counts as the existing line."
+      : "Draw a line to see its ground length and materials.";
+    if (lines.length) {
+      byId("planQuantitiesNote").textContent += " Costs use the rates under Rules and rates.";
+    }
+  }
+
   /** True when a corner of the selected line is selected and the line can spare it. */
   function hasSelectedCorner() {
     if (!selection || selection.kind !== "feature" || selection.cornerIndex === undefined) {
@@ -377,7 +650,10 @@
     }
     headline.className = "status" + (treesTooClose.size ? " warn" : "");
 
-    const lines = activeScenario().features.filter(function (feature) { return FEATURE_TYPES[feature.type].isLine && feature.points.length > 1; });
+    // Property lines are not measured against trees.
+    const lines = activeScenario().features.filter(function (feature) {
+      return FEATURE_TYPES[feature.type].isLine && !FEATURE_TYPES[feature.type].ignoresTrees && feature.points.length > 1;
+    });
     if (lines.length && state.terrain) {
       tableRow(table, ["Line", "Length", "Trunk", "Canopy", "Too close"], true);
       for (const feature of lines) {
@@ -385,7 +661,7 @@
         const nearest = entry && entry.clearance.nearest;
         const row = tableRow(table, [
           feature.label || FEATURE_TYPES[feature.type].name,
-          formatFeet(lineLengthFt(feature.points)),
+          formatFeet(groundLengthFt(feature)),
           nearest ? formatFeet(nearest.trunkFt) : "–",
           nearest ? formatFeet(nearest.canopyFt) : "–",
           entry ? String(entry.clearance.conflicts.length) : "–"
@@ -413,18 +689,25 @@
       button.setAttribute("aria-pressed", button.dataset.planTool === tool);
     });
     byId("planHint").textContent = !planViewOn
-      ? "Pick a tool to open the top-down plan view and start drawing."
+      ? (tool === "tree" ? TREE_3D_HINT : "Pick a tool to open the top-down plan view and start drawing. Mark tree also works here in the 3D view.")
       : TOOL_HINTS[tool] || (draftLine && draftLine.editingId ? EDIT_LINE_HINT : LINE_HINT);
     byId("planFinishButton").hidden = !(draftLine && draftLine.points.length > 1);
     byId("planUndoButton").disabled = !undoStack.length;
     renderClearance();
+    renderQuantities();
     renderSelection();
+    refreshListeners.forEach(function (listener) { listener(); });
   }
 
   /* ---------- plan view and tools ---------- */
 
+  /** True while terrain clicks belong to a plan tool: in plan view, or with the tree tool in the 3D view. */
+  function toolsActive() {
+    return planViewOn || tool === "tree";
+  }
+
   function applyLighting() {
-    app.scene.setFlatLight(planViewOn && byId("planPlainLight").checked);
+    app.scene.setFlatLight(toolsActive() && byId("planPlainLight").checked);
   }
 
   function enterPlanView() {
@@ -441,23 +724,46 @@
     refresh();
   }
 
-  function leavePlanView() {
-    if (!planViewOn) {
+  /**
+   * Return to the 3D view.
+   * @param {boolean} keepTreeTool leave the tree tool running, so trees can be marked from a tilted view
+   */
+  function closePlanView(keepTreeTool) {
+    const keepTool = keepTreeTool && tool === "tree";
+    if (!planViewOn && (keepTool || !tool)) {
       return;
     }
+    if (planViewOn) {
+      savePlanView();
+      app.scene.exitPlanView();
+    }
     planViewOn = false;
-    state.planViewActive = false;
-    tool = null;
+    tool = keepTool ? "tree" : null;
+    state.planViewActive = keepTool;
     draftLine = null;
     tapePoints = [];
     pointerGround = null;
-    savePlanView();
-    app.scene.exitPlanView();
     applyLighting();
     refresh();
   }
 
+  /** Stop every plan tool and return to the 3D view, so terrain clicks select a site again. */
+  function leavePlanView() {
+    closePlanView(false);
+  }
+
   function setTool(newTool) {
+    if (newTool === "tree" && !planViewOn) {
+      // The tree tool runs in the 3D view; a second press turns it off.
+      if (!state.terrain || state.aligningOverlay) {
+        return;
+      }
+      tool = tool === "tree" ? null : "tree";
+      state.planViewActive = tool === "tree";
+      applyLighting();
+      refresh();
+      return;
+    }
     enterPlanView();
     if (!planViewOn) {
       return;
@@ -488,6 +794,9 @@
         feature.points = draftLine.points;
       } else {
         feature = { id: makeId("feature"), type: draftLine.type, label: "", points: draftLine.points };
+        if (FEATURE_TYPES[feature.type].hasElectrical) {
+          feature.electrical = electricalOf(feature);
+        }
         activeScenario().features.push(feature);
       }
       selection = { kind: "feature", id: feature.id };
@@ -531,10 +840,16 @@
     return app.scene.groundToScreen(uv.u, uv.v);
   }
 
-  /** Ground point under a pointer event in plan view. */
+  /**
+   * Ground point under a pointer event, or null when the pointer misses the terrain.
+   * Plan view converts the screen position directly. The 3D view casts a ray
+   * at the terrain, which is slower, so it is used for clicks only.
+   */
   function groundAt(event) {
-    const uv = app.scene.planViewPoint(event.clientX, event.clientY);
-    return ground.latLonFromUv(state.terrain, uv.u, uv.v);
+    const uv = planViewOn
+      ? app.scene.planViewPoint(event.clientX, event.clientY)
+      : app.scene.pickPoint(event.clientX, event.clientY);
+    return uv ? ground.latLonFromUv(state.terrain, uv.u, uv.v) : null;
   }
 
   function distanceFt(a, b) {
@@ -596,6 +911,9 @@
         return { kind: "tree", tree: tree };
       }
     }
+    if (!planViewOn || !pointerGround) {
+      return null; // lines and points are picked in plan view only
+    }
     const positionGround = ground.metersFromLatLon(state.terrain, pointerGround.latitude, pointerGround.longitude);
     for (let index = scenario.features.length - 1; index >= 0; index--) {
       const feature = scenario.features[index];
@@ -626,11 +944,14 @@
   }
 
   terrainCanvas.addEventListener("pointerdown", function (event) {
-    if (!planViewOn || event.button !== 0) {
+    if (!toolsActive() || event.button !== 0) {
       return;
     }
-    pointerGround = groundAt(event);
     pointerDown = { x: event.clientX, y: event.clientY, moved: false, drag: null };
+    if (!planViewOn) {
+      return; // in the 3D view a drag turns the camera; only clicks reach the tree tool
+    }
+    pointerGround = groundAt(event);
     if (tool === "select" || tool === "tree") {
       const hit = hitTest(pointerPosition(event));
       if (hit && hit.kind === "midpoint") {
@@ -654,10 +975,12 @@
   });
 
   terrainCanvas.addEventListener("pointermove", function (event) {
-    if (!planViewOn) {
+    if (!toolsActive()) {
       return;
     }
-    pointerGround = groundAt(event);
+    if (planViewOn) {
+      pointerGround = groundAt(event);
+    }
     if (!pointerDown) {
       return;
     }
@@ -690,7 +1013,7 @@
       return;
     }
     app.scene.setControlsEnabled(true);
-    if (!planViewOn) {
+    if (!toolsActive()) {
       return;
     }
     if (down.moved || down.changed) {
@@ -710,6 +1033,11 @@
     }
   });
 
+  /** The marked tree whose trunk is under a pointer position, or null. */
+  function treeAt(position) {
+    return plan.trees.find(function (tree) { return screenGap(position, tree) < HANDLE_REACH_PX; }) || null;
+  }
+
   /** The points ordered so that the end nearer a ground point comes last, ready to be extended. */
   function extendFromNearerEnd(points, point) {
     const nearerStart = distanceFt(points[0], point) < distanceFt(points[points.length - 1], point);
@@ -718,7 +1046,12 @@
 
   function handleClick(event) {
     const point = groundAt(event);
-    pointerGround = point;
+    if (!point) {
+      return; // the click missed the terrain
+    }
+    if (planViewOn) {
+      pointerGround = point;
+    }
     const scenario = activeScenario();
     if (tool === "select") {
       const hit = hitTest(pointerPosition(event));
@@ -729,6 +1062,13 @@
       refresh();
     } else if (tool === "tree") {
       const selectedTree = selection && selection.kind === "tree" ? findTree(selection.id) : null;
+      const clickedTree = event.shiftKey ? null : treeAt(pointerPosition(event));
+      if (clickedTree) {
+        // A click on a marked tree selects it; it does not stack a second tree on top.
+        selection = { kind: "tree", id: clickedTree.id };
+        refresh();
+        return;
+      }
       rememberForUndo();
       if (event.shiftKey && selectedTree) {
         // Shift+click marks the canopy edge of the selected tree.
@@ -772,10 +1112,12 @@
   });
 
   window.addEventListener("keydown", function (event) {
-    if (!planViewOn || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName || "")) {
+    if (!toolsActive() || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName || "")) {
       return;
     }
-    if (event.key === "Enter") {
+    if (event.key === "Escape" && !planViewOn) {
+      leavePlanView(); // stops the tree tool in the 3D view
+    } else if (event.key === "Enter") {
       finishLine();
     } else if (event.key === "Escape") {
       draftLine = null;
@@ -800,6 +1142,7 @@
   const planCanvas = byId("planCanvas");
   const context = planCanvas.getContext("2d");
   const SEGMENT_STEPS = 24; // points drawn along each line segment, so lines follow the ground in 3D
+  const CORRIDOR_STEPS = 8; // points along each side of an easement corridor segment
 
   /** Trace a line on the canvas path, following the ground between its points. Returns false when nothing is on screen. */
   function traceLine(points) {
@@ -854,6 +1197,95 @@
     context.setLineDash([]);
   }
 
+  /** Width of the easement corridor shown around a line, feet; 0 for none. */
+  function corridorWidthFt(type) {
+    return type === "trench" ? plan.settings.undergroundEasementFt : type === "overhead" ? plan.settings.overheadEasementFt : 0;
+  }
+
+  /**
+   * Shade the easement corridor of a line: a band of the easement width centered
+   * on the line. Each segment adds a four-sided shape and each corner a circle;
+   * one fill joins them without darkening the overlaps.
+   */
+  function drawCorridor(feature) {
+    const halfWidthM = corridorWidthFt(feature.type) / 2 / FEET_PER_METER;
+    if (!halfWidthM) {
+      return;
+    }
+    const points = feature.points.map(toMeters);
+    context.beginPath();
+    for (let index = 0; index < points.length - 1; index++) {
+      const start = points[index];
+      const end = points[index + 1];
+      const lengthM = Math.hypot(end.eastM - start.eastM, end.southM - start.southM);
+      if (!lengthM) {
+        continue;
+      }
+      // Sideways offset, at right angles to the segment.
+      const sideEast = -(end.southM - start.southM) / lengthM * halfWidthM;
+      const sideSouth = (end.eastM - start.eastM) / lengthM * halfWidthM;
+      const outline = [];
+      for (let step = 0; step <= CORRIDOR_STEPS; step++) {
+        const fraction = step / CORRIDOR_STEPS;
+        outline.push([start.eastM + (end.eastM - start.eastM) * fraction - sideEast, start.southM + (end.southM - start.southM) * fraction - sideSouth]);
+      }
+      for (let step = CORRIDOR_STEPS; step >= 0; step--) {
+        const fraction = step / CORRIDOR_STEPS;
+        outline.push([start.eastM + (end.eastM - start.eastM) * fraction + sideEast, start.southM + (end.southM - start.southM) * fraction + sideSouth]);
+      }
+      let started = false;
+      for (const [eastM, southM] of outline) {
+        const screen = toScreen(ground.latLonFromMeters(state.terrain, eastM, southM));
+        if (!screen) {
+          continue;
+        }
+        if (started) {
+          context.lineTo(screen.x, screen.y);
+        } else {
+          context.moveTo(screen.x, screen.y);
+          started = true;
+        }
+      }
+      context.closePath();
+      if (index > 0) {
+        addGroundCircle(feature.points[index], corridorWidthFt(feature.type) / 2);
+      }
+    }
+    context.globalAlpha = 0.22;
+    context.fillStyle = FEATURE_TYPES[feature.type].color;
+    context.fill();
+    context.globalAlpha = 1;
+  }
+
+  /** Mark the poles of an overhead line. The first point is the existing line, drawn hollow. */
+  function drawPoles(feature) {
+    const measured = quantities.get(feature.id);
+    if (!measured || !measured.poles) {
+      return;
+    }
+    const color = FEATURE_TYPES[feature.type].color;
+    const existing = toScreen(feature.points[0]);
+    if (existing) {
+      context.beginPath();
+      context.arc(existing.x, existing.y, 5, 0, Math.PI * 2);
+      context.lineWidth = 2;
+      context.strokeStyle = color;
+      context.stroke();
+    }
+    for (const spot of measured.poles.spots) {
+      const screen = toScreen(ground.latLonFromMeters(state.terrain, spot.eastM, spot.southM));
+      if (screen) {
+        context.beginPath();
+        context.arc(screen.x, screen.y, 4.5, 0, Math.PI * 2);
+        context.fillStyle = "#3b2a1a";
+        context.fill();
+        context.lineWidth = 2;
+        context.strokeStyle = color;
+        context.stroke();
+      }
+    }
+  }
+
   function drawFeature(feature) {
     const type = FEATURE_TYPES[feature.type];
     const isSelected = selection && selection.kind === "feature" && selection.id === feature.id;
@@ -861,12 +1293,14 @@
       if (feature.points.length < 2) {
         return;
       }
+      drawCorridor(feature);
       strokeLine(feature.points, type.color, isSelected ? 4 : 2.5, type.dash);
+      drawPoles(feature);
       const middle = Math.floor((feature.points.length - 1) / 2);
       const from = toScreen(feature.points[middle]);
       const to = toScreen(feature.points[middle + 1]);
       if (from && to) {
-        drawLabel(formatFeet(lineLengthFt(feature.points)) + (feature.label ? "  " + feature.label : ""), (from.x + to.x) / 2 + 8, (from.y + to.y) / 2 - 8, type.color);
+        drawLabel(formatFeet(groundLengthFt(feature)) + (feature.label ? "  " + feature.label : ""), (from.x + to.x) / 2 + 8, (from.y + to.y) / 2 - 8, type.color);
       }
       if (isSelected && planViewOn && tool === "select") {
         // Round handles between corners add a corner; square handles are the corners.
@@ -915,11 +1349,16 @@
     }
   }
 
-  /** A circle on the ground around a saved point, drawn through 32 projected points. */
+  /** Start a new path holding a circle on the ground around a saved point. */
   function traceGroundCircle(center, radiusFt) {
+    context.beginPath();
+    addGroundCircle(center, radiusFt);
+  }
+
+  /** Add a circle on the ground to the current path, drawn through 32 projected points. */
+  function addGroundCircle(center, radiusFt) {
     const middle = toMeters(center);
     const radiusM = radiusFt / FEET_PER_METER;
-    context.beginPath();
     let started = false;
     for (let step = 0; step <= 32; step++) {
       const angle = step / 32 * Math.PI * 2;
@@ -1001,6 +1440,29 @@
     }
     const scenario = activeScenario();
 
+    // Other scenarios, faint and without labels, for comparison.
+    if (byId("planGhost").checked) {
+      context.globalAlpha = 0.35;
+      for (const other of plan.scenarios) {
+        if (other === scenario) {
+          continue;
+        }
+        for (const feature of other.features) {
+          const type = FEATURE_TYPES[feature.type];
+          if (type.isLine && feature.points.length > 1) {
+            strokeLine(feature.points, type.color, 2, type.dash);
+          } else if (!type.isLine) {
+            const screen = toScreen(feature.points[0]);
+            if (screen) {
+              context.fillStyle = type.color;
+              context.fillRect(screen.x - 5, screen.y - 5, 10, 10);
+            }
+          }
+        }
+      }
+      context.globalAlpha = 1;
+    }
+
     const treesTooClose = new Set();
     for (const entry of clearances) {
       entry.clearance.conflicts.forEach(function (conflict) { treesTooClose.add(conflict.tree.id); });
@@ -1046,7 +1508,7 @@
       }
       const end = pointerGround && toScreen(pointerGround);
       if (end && points.length > 1) {
-        let text = formatFeet(lineLengthFt(points));
+        let text = formatFeet(planQuantities.measureGroundLength(state.terrain, points.map(toMeters)).groundM * FEET_PER_METER);
         const clearance = measureClearance(draftLine.type, points);
         if (clearance.nearest) {
           text += "   nearest tree " + formatFeet(clearance.nearest.trunkFt);
@@ -1071,7 +1533,7 @@
 
   byId("planViewButton").onclick = function () {
     if (planViewOn) {
-      leavePlanView();
+      closePlanView(true); // the tree tool carries over into the 3D view
     } else {
       enterPlanView();
     }
@@ -1115,9 +1577,42 @@
 
   refresh();
 
+  /* ---------- access for the scenario, comparison, settings and file controls (plan-scenarios.js) ---------- */
+
+  /** Replace the whole plan, for example with one opened from a file. Undo brings the old plan back. */
+  function replacePlan(newPlanObject) {
+    rememberForUndo();
+    plan = newPlanObject;
+    selection = null;
+    draftLine = null;
+    planChanged();
+  }
+
+  /** Make another scenario the one being drawn and measured. */
+  function selectScenario(id) {
+    plan.activeScenarioId = id;
+    selection = null;
+    draftLine = null;
+    planChanged();
+  }
+
   app.plan = {
     onTerrain: onTerrain,
     leavePlanView: leavePlanView,
-    draw: draw
+    draw: draw,
+    getPlan: function () { return plan; },
+    newPlan: newPlan,
+    normalizePlan: normalizePlan,
+    replacePlan: replacePlan,
+    activeScenario: activeScenario,
+    selectScenario: selectScenario,
+    measureScenario: measureScenario,
+    summarizeScenario: summarizeScenario,
+    rememberForUndo: rememberForUndo,
+    planChanged: planChanged,
+    makeId: makeId,
+    formatFeet: formatFeet,
+    /** Register a function to run after every refresh of the plan panel. */
+    onRefresh: function (listener) { refreshListeners.push(listener); }
   };
 })(window.SolarLidar = window.SolarLidar || {});

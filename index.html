@@ -253,11 +253,30 @@
 
     <!-- ----- Route plan: drawing tools and tree clearance ----- -->
     <div class="pane" id="planPane" hidden>
+      <!-- Scenario: alternative layouts of the same project; trees are shared -->
+      <section class="control-group" aria-labelledby="h-plan-scenario">
+        <h2 id="h-plan-scenario">Scenario</h2>
+        <select id="planScenario" aria-label="Scenario"></select>
+        <div class="button-row">
+          <button class="btn" id="planScenarioNew" type="button">New</button>
+          <button class="btn" id="planScenarioCopy" type="button">Copy</button>
+          <button class="btn" id="planScenarioRename" type="button">Rename</button>
+          <button class="btn" id="planScenarioDelete" type="button">Delete</button>
+        </div>
+        <div class="field-row" id="planRenameRow" hidden>
+          <input id="planScenarioName" type="text" aria-label="Scenario name">
+          <button class="btn" id="planRenameSave" type="button">Save name</button>
+        </div>
+        <label class="checkbox-row" for="planGhost">
+          <input id="planGhost" type="checkbox" checked> Show other scenarios faintly
+        </label>
+      </section>
+
       <section class="control-group" aria-labelledby="h-plan-view">
         <h2 id="h-plan-view">Plan view</h2>
         <button class="btn primary" id="planViewButton" type="button" aria-pressed="false">Open top-down plan view</button>
         <label class="checkbox-row" for="planPlainLight">
-          <input id="planPlainLight" type="checkbox" checked> Plain lighting in plan view
+          <input id="planPlainLight" type="checkbox" checked> Plain lighting while planning
         </label>
         <label class="checkbox-row" for="planVisible">
           <input id="planVisible" type="checkbox" checked> Show the plan on the terrain
@@ -293,8 +312,45 @@
         <p class="method-note" id="planNote"></p>
       </section>
 
+      <section class="control-group" aria-labelledby="h-plan-quantities">
+        <h2 id="h-plan-quantities">Lengths and materials</h2>
+        <div class="table-scroll">
+          <table class="plan-table" id="planQuantities"></table>
+        </div>
+        <div class="key-value" id="planTotals"></div>
+        <p class="method-note" id="planQuantitiesNote"></p>
+      </section>
+
       <!-- Editor for the selected line, point or tree; filled by js/plan.js -->
       <section class="control-group" id="planSelection" hidden></section>
+
+      <section class="control-group" aria-labelledby="h-plan-compare">
+        <h2 id="h-plan-compare">Compare scenarios</h2>
+        <div class="table-scroll">
+          <table class="plan-table compare-table" id="planCompare"></table>
+        </div>
+        <p class="method-note" id="planCompareNote"></p>
+      </section>
+
+      <!-- Rules and rates: every number the plan's checks and costs rest on; inputs built by js/plan-scenarios.js -->
+      <details class="config-details">
+        <summary>Rules and rates</summary>
+        <div class="control-group">
+          <div id="planConfig"></div>
+          <button class="btn" id="planConfigReset" type="button">Reset to starting values</button>
+          <p class="method-note">Pole, guy wire and transformer figures start from a utility phone estimate; per-foot rates are rough estimates. Saved with the plan.</p>
+        </div>
+      </details>
+
+      <section class="control-group" aria-labelledby="h-plan-file">
+        <h2 id="h-plan-file">Plan file</h2>
+        <button class="btn" id="planExportButton" type="button">Save the plan to a file</button>
+        <div class="file-drop">
+          <label for="planImportFile">Open a saved plan file:</label><br>
+          <input id="planImportFile" type="file" accept=".json,application/json">
+        </div>
+        <div class="status" id="planFileStatus" role="status">The plan is kept in this browser only. Save a file as a backup, or to move it to another computer.</div>
+      </section>
     </div>
   </aside>
 </div>
@@ -318,7 +374,10 @@
 <script src="js/imagery.js"></script>         <!-- aerial imagery layer -->
 <script src="js/ground-geometry.js"></script> <!-- ground positions and plan distances -->
 <script src="js/overlay.js"></script>         <!-- image overlay and its alignment -->
-<script src="js/plan.js"></script>            <!-- route plan: drawing tools, trees, clearance -->
+<script src="js/plan-quantities.js"></script> <!-- ground length, materials, poles, voltage drop -->
+<script src="js/plan-costs.js"></script>      <!-- scenario totals and rough costs -->
+<script src="js/plan.js"></script>            <!-- route plan: drawing tools, trees, clearance, quantities -->
+<script src="js/plan-scenarios.js"></script>  <!-- scenarios, comparison, rules and rates, plan file -->
 <script src="js/app.js"></script>             <!-- controls, loading flow, startup -->
 </body>
 </html>

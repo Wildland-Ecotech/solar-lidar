@@ -4,7 +4,8 @@
      - latitude and longitude, for anything saved
      - meters east and south of the terrain center, for distances
      - terrain texture coordinates (u, v), each 0 to 1, u west to east and v north to south
-   Distances here are horizontal ("plan") distances, as on a map. */
+   Distances here are horizontal ("plan") distances, as on a map; lengths that
+   follow the slope are in plan-quantities.js. */
 (function (app) {
   "use strict";
 
@@ -42,6 +43,29 @@
       u: ground.eastM / (terrain.columns * terrain.cellWidthM) + 0.5,
       v: ground.southM / (terrain.rows * terrain.cellHeightM) + 0.5
     };
+  }
+
+  /**
+   * Ground elevation in meters at a point given in meters east and south of the
+   * terrain center, interpolated between the four surrounding cells. Points off
+   * the terrain take the elevation of the nearest edge.
+   */
+  function elevationAt(terrain, eastM, southM) {
+    const columns = terrain.columns;
+    const rows = terrain.rows;
+    // Cell centers sit at half-cell offsets, so cell (0, 0) covers the first cell width.
+    const x = Math.max(0, Math.min(columns - 1, eastM / terrain.cellWidthM + columns / 2 - 0.5));
+    const y = Math.max(0, Math.min(rows - 1, southM / terrain.cellHeightM + rows / 2 - 0.5));
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const x1 = Math.min(columns - 1, x0 + 1);
+    const y1 = Math.min(rows - 1, y0 + 1);
+    const fractionX = x - x0;
+    const fractionY = y - y0;
+    const elevations = terrain.elevations;
+    const north = elevations[y0 * columns + x0] + (elevations[y0 * columns + x1] - elevations[y0 * columns + x0]) * fractionX;
+    const south = elevations[y1 * columns + x0] + (elevations[y1 * columns + x1] - elevations[y1 * columns + x0]) * fractionX;
+    return north + (south - north) * fractionY;
   }
 
   /**
@@ -97,6 +121,7 @@
     latLonFromMeters: latLonFromMeters,
     latLonFromUv: latLonFromUv,
     uvFromLatLon: uvFromLatLon,
+    elevationAt: elevationAt,
     closestOnSegment: closestOnSegment,
     closestOnLine: closestOnLine,
     lineLength: lineLength

@@ -43,6 +43,9 @@
     transformer: "Click where the transformer would sit.",
     marker: "Click to place a labeled point."
   };
+  /** Top of the canopy slider, feet. Dragging the ring or Shift+click sets larger canopies. */
+  const CANOPY_SLIDER_MAX_FT = 120;
+
   const TREE_3D_HINT = "Marking trees in the 3D view: click each tree trunk, drag to turn the view. Click a marked tree to select it, then size it with the slider or Shift+click its canopy edge. Esc stops.";
   const LINE_HINT = "Click to add points. Double-click or press Enter to finish, Esc to cancel. Drag to move the map.";
   const EDIT_LINE_HINT = "Editing the selected line: click to add points at the end nearer your first click. Backspace removes the last point. Double-click or Enter saves, Esc cancels.";
@@ -457,7 +460,7 @@
       slider.type = "range";
       slider.id = "planCanopySlider";
       slider.min = 2;
-      slider.max = 80;
+      slider.max = Math.max(CANOPY_SLIDER_MAX_FT, Math.ceil(tree.canopyDiameterFt)); // room for a larger canopy set on the map
       slider.step = 1;
       slider.value = tree.canopyDiameterFt;
       slider.setAttribute("aria-label", "Canopy diameter of the selected tree");
@@ -469,7 +472,27 @@
         recomputeClearances();
         renderClearance();
       };
-      box.append(row, slider);
+      // Makes this canopy size the starting size of every tree marked from now on.
+      const makeDefault = document.createElement("button");
+      makeDefault.className = "btn";
+      makeDefault.type = "button";
+      makeDefault.id = "planCanopyDefaultButton";
+      const defaultNote = document.createElement("p");
+      defaultNote.className = "method-note";
+      const showDefault = function () {
+        const defaultFt = plan.settings.defaultCanopyDiameterFt;
+        makeDefault.textContent = "Use " + Math.round(tree.canopyDiameterFt) + " ft for new trees";
+        makeDefault.disabled = Math.round(tree.canopyDiameterFt) === Math.round(defaultFt);
+        defaultNote.textContent = "New trees start at " + Math.round(defaultFt) + " ft. This is also under Rules and rates.";
+      };
+      makeDefault.onclick = function () {
+        rememberForUndo();
+        plan.settings.defaultCanopyDiameterFt = Math.round(tree.canopyDiameterFt);
+        planChanged();
+      };
+      slider.addEventListener("input", showDefault);
+      showDefault();
+      box.append(row, slider, makeDefault, defaultNote);
     }
     const remove = document.createElement("button");
     remove.className = "btn";

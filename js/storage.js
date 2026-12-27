@@ -1,15 +1,21 @@
-/* Browser storage: saved settings in localStorage, terrain and elevation tiles in IndexedDB.
+/* Browser storage: saved settings in localStorage; terrain, elevation tiles and imagery tiles in IndexedDB.
    Everything here stays in this browser only. */
 (function (app) {
   "use strict";
 
   const SETTINGS_KEY = "terrain-solar-study:v1";
-  const DATABASE_NAME = "terrain-solar-study";
-  const DATABASE_VERSION = 3;
-  // "terrain" and "tiles" hold the data; "meta" and "tmeta" hold the save time of each entry.
-  const STORE_NAMES = ["terrain", "meta", "tiles", "tmeta"];
+  const VIEW_KEY = "terrain-solar-study:view:v1";
+  // Elevation: "terrain" holds stitched areas and "tiles" holds downloaded tiles;
+  // "meta" and "tmeta" hold the save time of each entry.
+  const ELEVATION_DATABASE = { name: "terrain-solar-study", version: 3, stores: ["terrain", "meta", "tiles", "tmeta"] };
+  // Imagery lives in its own database, so the elevation database keeps its version
+  // and stays readable by older copies of the page. "itiles" holds USGS imagery
+  // tiles, "imeta" their save times, and "overlay" the user's overlay picture.
+  const IMAGERY_DATABASE = { name: "terrain-solar-study-imagery", version: 2, stores: ["itiles", "imeta", "overlay"] };
+  const OVERLAY_KEY = "current"; // one overlay at a time
   const MAX_SAVED_AREAS = 6;
   const MAX_SAVED_TILES = 200;
+  const MAX_SAVED_IMAGERY_TILES = 200;
 
   const storage = {
     /** Message from the most recent tile read or write that failed, or "". */
@@ -27,7 +33,7 @@
     }
   };
 
-  /** Save the place, area and request-pace controls. */
+  /** Save the place, area, request-pace and imagery controls. */
   storage.saveSettings = function () {
     const byId = app.byId;
     try {
@@ -37,26 +43,56 @@
         lon: byId("lon").value,
         ext: byId("areaWidth").value,
         cell: byId("cellSize").value,
-        pace: byId("requestPace").value
+        pace: byId("requestPace").value,
+        imgOn: byId("imageryVisible").checked,
+        imgFade: byId("imageryFade").value,
+        overlayOn: byId("overlayVisible").checked,
+        overlayOpacity: byId("overlayOpacity").value
       }));
     } catch (error) {
       // Storage refused (private window, quota): the page works without saved settings.
     }
   };
 
+  /* ---------- last 3D view ---------- */
+
+  /**
+   * The saved 3D camera view, or null: { latitude, longitude, targetHeightM, offsetM }.
+   * The point looked at is kept as latitude and longitude, see scene.getOrbitView for the rest.
+   */
+  storage.loadView = function () {
+    try {
+      const view = JSON.parse(localStorage.getItem(VIEW_KEY));
+      const valid = view && isFinite(view.latitude) && isFinite(view.longitude) && isFinite(view.targetHeightM) &&
+        Array.isArray(view.offsetM) && view.offsetM.length === 3 && view.offsetM.every(isFinite);
+      return valid ? view : null;
+    } catch (error) {
+      return null;
+    }
+  };
+
+  /** Save the 3D camera view. */
+  storage.saveView = function (view) {
+    try {
+      localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+    } catch (error) {
+      // Without storage the page opens at its starting view.
+    }
+  };
+
   /* ---------- IndexedDB helpers ---------- */
 
-  /** Open the database, creating any missing stores. */
-  function openDatabase() {
+  /** Open one of the two databases, creating any missing stores. */
+  function openDatabase(config) {
     return new Promise(function (resolve, reject) {
       let request;
       try {
-        request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+        request = indexedDB.open(config.name, config.version);
       } catch (error) {
         return reject(error);
       }
       request.onupgradeneeded = function () {
-        for (const name of STORE_NAMES) {
+        for (const name of config.stores) {
           if (!request.result.objectStoreNames.contains(name)) {
             request.result.createObjectStore(name);
           }
@@ -183,7 +219,7 @@
   /** Saved terrain for an area key, or null. */
   storage.loadTerrain = async function (key) {
     try {
-      const database = await openDatabase();
+      const database = await openDatabase(ELEVATION_DATABASE);
       const record = await requestResult(database.transaction("terrain").objectStore("terrain").get(key));
       database.close();
       return record && record.z && record.W ? terrainFromRecord(record) : null;
@@ -195,7 +231,7 @@
   /** Save a stitched terrain and keep only the newest areas. Returns true when saved. */
   storage.saveTerrain = async function (key, terrain) {
     try {
-      const database = await openDatabase();
+      const database = await openDatabase(ELEVATION_DATABASE);
       const now = Date.now();
       const transaction = database.transaction(["terrain", "meta"], "readwrite");
       transaction.objectStore("terrain").put(terrainToRecord(terrain, now), key);
@@ -209,30 +245,111 @@
     }
   };
 
-  /* ---------- saved elevation tiles ----------
+  /* ---------- saved tiles ----------
      Every downloaded tile is saved at once, so an interrupted download resumes
-     from the tiles already received. */
+     from the tiles already received. Elevation and imagery tiles share the
+     three helpers below and differ only in their database and store names. */
 
-  /** Saved elevation tile (Float32Array), or null. */
-  storage.loadTile = async function (key) {
+  /** One saved entry of a data store, or null. */
+  async function loadEntry(config, dataStore, key) {
     try {
-      const database = await openDatabase();
-      const tile = await requestResult(database.transaction("tiles").objectStore("tiles").get(key));
+      const database = await openDatabase(config);
+      const entry = await requestResult(database.transaction(dataStore).objectStore(dataStore).get(key));
       database.close();
-      return tile || null;
+      return entry || null;
     } catch (error) {
       storage.lastFailure = error.message || String(error);
       return null;
     }
+  }
+
+  /** Save one entry with its save time. Returns true when saved. */
+  async function saveEntry(config, dataStore, timeStore, key, value) {
+    try {
+      const database = await openDatabase(config);
+      const transaction = database.transaction([dataStore, timeStore], "readwrite");
+      transaction.objectStore(dataStore).put(value, key);
+      transaction.objectStore(timeStore).put(Date.now(), key);
+      await transactionDone(transaction);
+      database.close();
+      return true;
+    } catch (error) {
+      storage.lastFailure = error.message || String(error);
+      return false;
+    }
+  }
+
+  /** Drop the oldest entries of a data store beyond a limit. */
+  async function pruneEntries(config, dataStore, timeStore, keepCount) {
+    try {
+      const database = await openDatabase(config);
+      await deleteOldest(database, dataStore, timeStore, keepCount);
+      database.close();
+    } catch (error) {
+      // Pruning is best effort.
+    }
+  }
+
+  /** Saved elevation tile (Float32Array), or null. */
+  storage.loadTile = function (key) {
+    return loadEntry(ELEVATION_DATABASE, "tiles", key);
   };
 
   /** Save one elevation tile. Returns true when saved. */
-  storage.saveTile = async function (key, elevations) {
+  storage.saveTile = function (key, elevations) {
+    return saveEntry(ELEVATION_DATABASE, "tiles", "tmeta", key, elevations);
+  };
+
+  /** Drop the oldest elevation tiles beyond the limit. */
+  storage.pruneTiles = function () {
+    return pruneEntries(ELEVATION_DATABASE, "tiles", "tmeta", MAX_SAVED_TILES);
+  };
+
+  /** Saved imagery tile (ArrayBuffer of JPEG bytes), or null. */
+  storage.loadImageryTile = function (key) {
+    return loadEntry(IMAGERY_DATABASE, "itiles", key);
+  };
+
+  /** Save one imagery tile. Returns true when saved. */
+  storage.saveImageryTile = function (key, jpegBytes) {
+    return saveEntry(IMAGERY_DATABASE, "itiles", "imeta", key, jpegBytes);
+  };
+
+  /** Drop the oldest imagery tiles beyond the limit. */
+  storage.pruneImageryTiles = function () {
+    return pruneEntries(IMAGERY_DATABASE, "itiles", "imeta", MAX_SAVED_IMAGERY_TILES);
+  };
+
+  /** True when every one of the given imagery tiles is saved. */
+  storage.hasImageryTiles = async function (keys) {
     try {
-      const database = await openDatabase();
-      const transaction = database.transaction(["tiles", "tmeta"], "readwrite");
-      transaction.objectStore("tiles").put(elevations, key);
-      transaction.objectStore("tmeta").put(Date.now(), key);
+      const database = await openDatabase(IMAGERY_DATABASE);
+      const store = database.transaction("itiles").objectStore("itiles");
+      const counts = await Promise.all(keys.map(function (key) { return requestResult(store.count(key)); }));
+      database.close();
+      return counts.every(function (count) { return count > 0; });
+    } catch (error) {
+      return false;
+    }
+  };
+
+  /* ---------- saved overlay picture ---------- */
+
+  /**
+   * The saved overlay, or null. Fields: name, type and bytes of the picture file,
+   * and points: two landmarks as { imageX, imageY, latitude, longitude }, or null
+   * before the picture is aligned.
+   */
+  storage.loadOverlay = function () {
+    return loadEntry(IMAGERY_DATABASE, "overlay", OVERLAY_KEY);
+  };
+
+  /** Save or replace the overlay. Returns true when saved. */
+  storage.saveOverlay = async function (overlay) {
+    try {
+      const database = await openDatabase(IMAGERY_DATABASE);
+      const transaction = database.transaction("overlay", "readwrite");
+      transaction.objectStore("overlay").put(overlay, OVERLAY_KEY);
       await transactionDone(transaction);
       database.close();
       return true;
@@ -242,14 +359,16 @@
     }
   };
 
-  /** Drop the oldest tiles beyond the limit. */
-  storage.pruneTiles = async function () {
+  /** Delete the saved overlay. */
+  storage.deleteOverlay = async function () {
     try {
-      const database = await openDatabase();
-      await deleteOldest(database, "tiles", "tmeta", MAX_SAVED_TILES);
+      const database = await openDatabase(IMAGERY_DATABASE);
+      const transaction = database.transaction("overlay", "readwrite");
+      transaction.objectStore("overlay").delete(OVERLAY_KEY);
+      await transactionDone(transaction);
       database.close();
     } catch (error) {
-      // Pruning is best effort.
+      // Nothing saved, or storage unavailable: nothing to delete.
     }
   };
 

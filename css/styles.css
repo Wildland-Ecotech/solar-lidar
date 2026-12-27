@@ -201,6 +201,35 @@ input[type=range] {
   border-color: var(--ink);
 }
 
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Progress bar inside a control group, shown while a download runs */
+.progress-track {
+  height: 8px;
+  margin-top: 8px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 4px;
+  background: var(--accent);
+  transition: width .2s;
+}
+
+/* A checkbox with its label on one line */
+.checkbox-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+
 /* One line with a label on the left and its current value on the right */
 .readout-row {
   display: flex;
@@ -277,6 +306,19 @@ input[type=range] {
   top: 16px;
   left: 16px;
 }
+/* Button at the top right of the terrain view */
+.view-reset {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: auto;
+  margin: 0;
+  padding: 6px 12px;
+  background: var(--panel);
+}
+.terrain-tag {
+  max-width: calc(100% - 150px);
+}
 .terrain-tag.sample {
   border-color: var(--accent);
 }
@@ -287,6 +329,37 @@ input[type=range] {
   border-radius: 4px;
   margin: 5px 0 3px;
   background: linear-gradient(90deg,#1b1f4a,#5b2a86,#b5367a,#f0703a,#fbd45c,#fffbe0);
+}
+
+/* Overlay alignment panel: covers the right side of the terrain view */
+.align-panel {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: 46%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: none;
+}
+/* Room for the longest step text, so the picture does not jump between steps */
+#alignStep {
+  min-height: 4.4em;
+}
+.align-panel canvas {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border-radius: 4px;
+  background: #1b1f1e;
+  cursor: crosshair;
+  touch-action: none;
+}
+.align-panel .btn {
+  margin-top: 0;
+  width: auto;
+  flex: 1;
 }
 
 /* Thin progress bar along the top edge of the terrain view */
@@ -316,6 +389,11 @@ input[type=range] {
 
 /* Phones: one column, terrain first */
 @media (max-width: 700px) {
+  .align-panel {
+    top: 50%;
+    left: 16px;
+    width: auto;
+  }
   html,
   body {
     height: auto;
@@ -416,6 +494,213 @@ canvas.chart {
   font-size: 12px;
   color: var(--muted);
   margin: 0;
+}
+
+/* ---------- Route plan ---------- */
+
+/* The two tabs at the top of the right panel */
+.tab-row {
+  display: flex;
+  gap: 6px;
+}
+.tab {
+  flex: 1;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+  font-weight: 600;
+}
+.tab[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--panel);
+  border-color: var(--ink);
+}
+
+/* Each tab's content keeps the panel's spacing between groups */
+.pane {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* The plan drawn over the terrain; pointer events pass through to the terrain view */
+#planCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.tool-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.tool-grid .btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 7px 6px;
+  text-align: left;
+}
+.tool-grid .btn[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--panel);
+  border-color: var(--ink);
+}
+/* Color keys on the tool buttons, matching the colors drawn on the terrain */
+.tool-grid i {
+  flex: none;
+  width: 14px;
+  height: 5px;
+  border-radius: 2px;
+  outline: 1px solid rgba(0, 0, 0, 0.45);
+}
+.tool-grid i.swatch-trench { background: #ffb000; }
+.tool-grid i.swatch-secondary { background: #35d0ff; }
+.tool-grid i.swatch-overhead { background: #ff4fd8; }
+.tool-grid i.swatch-boundary { background: #ffffff; }
+.tool-grid i.swatch-transformer { background: #ffe600; height: 12px; width: 12px; }
+.tool-grid i.swatch-marker { background: #ffffff; height: 12px; width: 12px; }
+.tool-grid i.swatch-tree { background: #58e06a; height: 12px; width: 12px; border-radius: 50%; }
+
+.table-scroll {
+  overflow-x: auto;
+}
+.plan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.plan-table th,
+.plan-table td {
+  padding: 4px 5px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+.plan-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.plan-table th:first-child,
+.plan-table td:first-child {
+  text-align: left;
+  white-space: normal;
+}
+.plan-table tr.pick {
+  cursor: pointer;
+}
+/* A line whose voltage drop is above the warning level */
+.plan-table tr.high td:last-child {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+#planSelection p {
+  margin: 0;
+  font-size: 13px;
+}
+#planSelection label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#planSelection .field-row label {
+  flex: 1 1 80px;
+}
+#planSelection input[type="number"],
+#planSelection select,
+#planSelection input[type="text"] {
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+/* Four small buttons side by side */
+.button-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.button-row .btn {
+  margin-top: 0;
+  padding: 6px 4px;
+  font-size: 12px;
+}
+#planScenario,
+#planScenarioName {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+#planScenarioName {
+  flex: 1;
+  min-width: 0;
+}
+#planRenameRow .btn {
+  width: auto;
+  margin-top: 0;
+}
+
+/* Comparison: the active scenario's column is tinted; the cost row stands out */
+.compare-table th.pick {
+  cursor: pointer;
+  white-space: normal;
+}
+.compare-table .active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.compare-table th.active {
+  color: var(--ink);
+}
+.compare-table td.high {
+  color: var(--accent);
+  font-weight: 600;
+}
+.compare-table tr.total td {
+  font-weight: 700;
+  border-top: 2px solid var(--line);
+}
+
+/* Rules and rates: a folding section of labeled number fields */
+.config-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+}
+.config-details h3 {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.config-row {
+  display: grid;
+  grid-template-columns: 1fr 84px;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+  font-size: 12px;
+}
+.config-row input {
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  text-align: right;
 }
 
 /* ---------- Rules that replace former inline styles ---------- */

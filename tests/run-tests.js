@@ -10,7 +10,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const SCRIPT_FOLDER = path.join(__dirname, "..", "js");
+const REPO_FOLDER = path.join(__dirname, "..");
+const SCRIPT_FOLDER = path.join(REPO_FOLDER, "js");
 
 /** Load page scripts into one sandbox and return the SolarLidar object they build. */
 function loadScripts(names) {
@@ -280,6 +281,190 @@ test("a map adds the weight of every sun position that reaches a cell", async fu
   assert.equal(valueAt(WALL_COLUMN - 5), 2.5, "west of the wall: evening sun only");
   assert.equal(valueAt(WALL_COLUMN + 5), 1.5, "east of the wall: morning sun only");
   assert.equal(valueAt(10), 4, "far from the wall: both");
+});
+
+/* ---------- route plan: ground geometry ---------- */
+
+const planApp = loadScripts(["core.js", "ground-geometry.js", "plan-quantities.js", "plan-costs.js"]);
+const ground = planApp.ground;
+const quantities = planApp.planQuantities;
+const costs = planApp.planCosts;
+const FEET = ground.FEET_PER_METER;
+
+/**
+ * Square terrain of 1 m cells whose ground rises steadily toward the east.
+ * @param {number} risePerMeter 0.2 is a 20% slope
+ */
+function makeSlope(risePerMeter) {
+  const size = 500;
+  const elevations = new Float32Array(size * size);
+  for (let row = 0; row < size; row++) {
+    for (let column = 0; column < size; column++) {
+      elevations[row * size + column] = 1000 + column * risePerMeter;
+    }
+  }
+  return { elevations: elevations, columns: size, rows: size, cellWidthM: 1, cellHeightM: 1, latitude: 40, longitude: -105 };
+}
+
+/** A line starting at (startEastM, 0) and running the given feet east. */
+function lineEast(startEastM, lengthFt) {
+  return [{ eastM: startEastM, southM: 0 }, { eastM: startEastM + lengthFt / FEET, southM: 0 }];
+}
+
+const PLAN_SETTINGS = { maxPoleSpanFt: 290, conduitEndAllowanceFt: 5, cableEndAllowanceFt: 10, wastePercent: 5 };
+
+test("latitude and longitude convert to ground meters and back", function () {
+  const terrain = makeSlope(0);
+  const center = ground.metersFromLatLon(terrain, 40, -105);
+  assertClose(center.eastM, 0, 1e-9, "center east");
+  assertClose(center.southM, 0, 1e-9, "center south");
+  const north = ground.metersFromLatLon(terrain, 40.001, -105);
+  assertClose(north.southM, -110.574, 1e-6, "one thousandth of a degree north");
+  const back = ground.latLonFromMeters(terrain, 120, -75);
+  const again = ground.metersFromLatLon(terrain, back.latitude, back.longitude);
+  assertClose(again.eastM, 120, 1e-6, "round trip east");
+  assertClose(again.southM, -75, 1e-6, "round trip south");
+  const corner = ground.uvFromLatLon(terrain, back.latitude, back.longitude);
+  assertClose(corner.u, 0.5 + 120 / 500, 1e-9, "texture coordinate u");
+  assertClose(corner.v, 0.5 - 75 / 500, 1e-9, "texture coordinate v");
+});
+
+test("elevation is interpolated between cells and held at the edges", function () {
+  const terrain = makeSlope(0.2);
+  // Cell centers sit at half-cell offsets: column 250 is centered 0.5 m east of the middle.
+  assertClose(ground.elevationAt(terrain, 0.5, 0), 1050, 1e-3, "at a cell center");
+  assertClose(ground.elevationAt(terrain, 1, 0), 1050.1, 1e-3, "halfway between two cells");
+  assertClose(ground.elevationAt(terrain, 5000, 0), 1000 + 499 * 0.2, 1e-3, "east of the terrain");
+});
+
+test("closest point on a line and line length", function () {
+  const corner = [{ eastM: 0, southM: 0 }, { eastM: 100, southM: 0 }, { eastM: 100, southM: 50 }];
+  assert.equal(ground.lineLength(corner), 150);
+  const beside = ground.closestOnLine({ eastM: 40, southM: 30 }, corner);
+  assertClose(beside.distanceM, 30, 1e-9, "beside the first leg");
+  assertClose(beside.eastM, 40, 1e-9, "foot of the perpendicular");
+  const past = ground.closestOnLine({ eastM: 130, southM: 90 }, corner);
+  assertClose(past.distanceM, 50, 1e-9, "past the end: distance to the end point");
+});
+
+/* ---------- route plan: lengths, materials, poles, voltage ---------- */
+
+test("ground length follows the slope", function () {
+  const uphill = quantities.measureGroundLength(makeSlope(0.2), lineEast(-200, 1000));
+  assertClose(uphill.mapM * FEET, 1000, 0.01, "map length");
+  assertClose(uphill.groundM * FEET, 1019.8, 0.1, "1,000 ft up a 20% slope");
+  assertClose(uphill.steepestGradePercent, 20, 0.1, "grade");
+  const level = quantities.measureGroundLength(makeSlope(0), lineEast(-200, 1000));
+  assertClose(level.groundM * FEET, 1000, 0.01, "level ground");
+  assertClose(level.steepestGradePercent, 0, 1e-6, "level grade");
+});
+
+test("a buried line adds end allowances and waste, and reports voltage drop", function () {
+  const line = { type: "secondary", isBuried: true, points: lineEast(-200, 1000), electrical: { volts: 240, amps: 48, conductorId: "al-4/0" } };
+  const measured = quantities.measureLine(makeSlope(0), line, [], PLAN_SETTINGS);
+  assertClose(measured.trenchFt, 1000, 0.01, "trench");
+  assertClose(measured.conduitFt, (1000 + 2 * 5) * 1.05, 0.02, "conduit: ground plus two ends, plus waste");
+  assertClose(measured.circuitFt, 1000 + 2 * 5 + 2 * 10, 0.02, "electrical length");
+  assertClose(measured.cableFt, 1030 * 1.05, 0.02, "cable to buy");
+  const ohmsPerKft = quantities.findConductor("al-4/0").ohmsPerKft;
+  assertClose(measured.voltage.dropVolts, 2 * 1.03 * ohmsPerKft * 48, 0.01, "drop in volts");
+  assertClose(measured.voltage.dropPercent, measured.voltage.dropVolts / 240 * 100, 1e-9, "drop in percent");
+});
+
+test("voltage drop counts the way out and back", function () {
+  const drop = quantities.voltageDrop(1000, 240, 48, 0.1);
+  assertClose(drop.dropVolts, 9.6, 1e-9, "2 x 1 kft x 0.1 ohm x 48 A");
+  assertClose(drop.dropPercent, 4, 1e-9, "of 240 V");
+});
+
+test("poles are spaced within the longest span and corners are counted", function () {
+  const straight = quantities.placePoles(lineEast(0, 1000), 290);
+  assert.equal(straight.count, 4, "1,000 ft at 290 ft spans");
+  assert.equal(straight.corners, 0);
+  const bent = quantities.placePoles([{ eastM: 0, southM: 0 }, { eastM: 500 / FEET, southM: 0 }, { eastM: 500 / FEET, southM: 200 / FEET }], 290);
+  assert.equal(bent.count, 3, "two spans, then one");
+  assert.equal(bent.corners, 1);
+});
+
+test("an overhead line measures wire from pole to pole and adds guys at corners", function () {
+  const line = { type: "overhead", isOverhead: true, points: [{ eastM: -100, southM: 0 }, { eastM: -100 + 500 / FEET, southM: 0 }, { eastM: -100 + 500 / FEET, southM: 200 / FEET }] };
+  const measured = quantities.measureLine(makeSlope(0), line, [], PLAN_SETTINGS);
+  assert.equal(measured.poles.count, 3);
+  assert.equal(measured.guys, 2, "two guys for the one corner");
+  assert.equal(measured.trenchFt, 0);
+  assertClose(measured.cableFt, 700 * 1.05, 0.05, "wire on level ground, plus waste");
+});
+
+test("property line crossings are counted", function () {
+  const fence = [{ eastM: 50, southM: -100 }, { eastM: 50, southM: 100 }];
+  const farFence = [{ eastM: 900, southM: -100 }, { eastM: 900, southM: 100 }];
+  assert.equal(quantities.countCrossings(lineEast(0, 1000), [fence, farFence]), 1);
+});
+
+/* ---------- route plan: totals and costs ---------- */
+
+test("scenario totals and costs add up, with the transformer priced by line type", function () {
+  const buriedLine = { type: "trench", isBuried: true, points: lineEast(-200, 1000) };
+  const overheadLine = { type: "overhead", isOverhead: true, points: lineEast(-200, 1000) };
+  const terrain = makeSlope(0);
+  const rates = costs.DEFAULT_RATES;
+
+  const buried = costs.totalsOf([{ type: "trench", measured: quantities.measureLine(terrain, buriedLine, [], PLAN_SETTINGS), clearance: null }], 1);
+  assertClose(buried.utilityCableFt, 1030 * 1.05, 0.02, "utility cable");
+  assert.equal(buried.poles, 0);
+  const buriedPrice = costs.priceOf(buried, rates);
+  const expected = buried.trenchFt * rates.trenchingPerFt + buried.conduitFt * rates.conduitPerFt + buried.utilityCableFt * rates.utilityCablePerFt + rates.padTransformer;
+  assertClose(buriedPrice.total, expected, 0.01, "buried total with a pad-mount transformer");
+  assert.equal(buriedPrice.items.some(function (item) { return item.label === "New poles"; }), false, "nothing listed that is not bought");
+
+  const overhead = costs.totalsOf([{ type: "overhead", measured: quantities.measureLine(terrain, overheadLine, [], PLAN_SETTINGS), clearance: null }], 1);
+  assert.equal(overhead.poles, 4);
+  assertClose(costs.priceOf(overhead, rates).total, 4 * rates.polePerEach + rates.poleTransformer, 0.01, "overhead total with a pole-mount transformer");
+  assert.equal(costs.formatDollars(36070.4), "$36,070");
+});
+
+test("trees too close are counted once across lines, and property lines carry no materials", function () {
+  const tree = { id: "tree-1" };
+  const measured = quantities.measureLine(makeSlope(0), { type: "boundary", points: lineEast(0, 500) }, [], PLAN_SETTINGS);
+  const near = { conflicts: [{ tree: tree }], nearest: { canopyFt: 4 } };
+  const alsoNear = { conflicts: [{ tree: tree }], nearest: { canopyFt: 7 } };
+  const totals = costs.totalsOf([
+    { type: "trench", measured: quantities.measureLine(makeSlope(0), { type: "trench", isBuried: true, points: lineEast(0, 500) }, [], PLAN_SETTINGS), clearance: near },
+    { type: "secondary", measured: quantities.measureLine(makeSlope(0), { type: "secondary", isBuried: true, points: lineEast(0, 300) }, [], PLAN_SETTINGS), clearance: alsoNear },
+    { type: "boundary", measured: measured, clearance: null }
+  ], 0);
+  assert.equal(totals.treesTooClose, 1);
+  assert.equal(totals.closestCanopyFt, 4);
+  assertClose(totals.trenchFt, 800, 0.02, "the property line adds no trench");
+});
+
+/* ---------- sample plan ---------- */
+
+test("the sample plan is a complete plan near its place", function () {
+  const windowObject = {};
+  const sandbox = { window: windowObject };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(REPO_FOLDER, "samples", "central-park.js"), "utf8"), sandbox, { filename: "central-park.js" });
+  const sample = windowObject.SolarLidar.samplePlan;
+  const points = sample.trees.slice();
+  assert.ok(sample.trees.length > 0, "has trees");
+  assert.ok(sample.trees.every(function (tree) { return tree.id && tree.canopyDiameterFt > 0; }), "every tree has a canopy size");
+  assert.ok(sample.scenarios.some(function (scenario) { return scenario.id === sample.activeScenarioId; }), "the active scenario exists");
+  for (const scenario of sample.scenarios) {
+    for (const feature of scenario.features) {
+      assert.ok(["trench", "secondary", "overhead", "boundary", "transformer", "marker"].includes(feature.type), "known line or point type");
+      points.push(...feature.points);
+    }
+  }
+  // Everything lies within the 2 km area of the "Central Park, New York, NY" place.
+  const place = { latitude: 40.7812, longitude: -73.9665 };
+  for (const point of points) {
+    const offset = ground.metersFromLatLon(place, point.latitude, point.longitude);
+    assert.ok(Math.abs(offset.eastM) < 1000 && Math.abs(offset.southM) < 1000, "point inside the area");
+  }
+  for (const key of Object.keys(costs.DEFAULT_RATES)) {
+    assert.ok(isFinite(sample.rates[key]), "rate " + key);
+  }
 });
 
 /* ---------- runner ---------- */

@@ -78,6 +78,40 @@
       <div class="status" id="status" role="status">Starting…</div>
     </section>
 
+    <!-- Aerial imagery: USGS NAIP photos draped on the terrain -->
+    <section class="control-group" aria-labelledby="h-imagery">
+      <h2 id="h-imagery">Aerial imagery</h2>
+      <div class="readout-row"><span>Image</span><b id="imageryPlan">–</b></div>
+      <button class="btn" id="imageryLoadButton" type="button">Load USGS NAIP aerial imagery</button>
+      <button class="btn" id="imageryReloadButton" type="button" hidden>Download imagery again from USGS</button>
+      <div class="progress-track" id="imageryProgress" role="progressbar" aria-label="Imagery download" aria-valuemin="0" aria-valuemax="100" hidden>
+        <div class="progress-fill" id="imageryProgressFill"></div>
+      </div>
+      <label class="checkbox-row" for="imageryVisible">
+        <input id="imageryVisible" type="checkbox" checked> Show imagery in Live shadow view
+      </label>
+      <div class="readout-row"><span>Imagery fade</span><b id="imageryFadeLabel">0%</b></div>
+      <input id="imageryFade" type="range" min="0" max="80" step="5" value="0" aria-label="Imagery fade">
+      <div class="status" id="imageryStatus" role="status">No imagery loaded.</div>
+    </section>
+
+    <!-- Image overlay: a picture of the user's own, pinned to the terrain by two landmarks -->
+    <section class="control-group" aria-labelledby="h-overlay">
+      <h2 id="h-overlay">Image overlay</h2>
+      <div class="file-drop">
+        <label for="overlayFile">Open a screenshot or map image (north up, straight down):</label><br>
+        <input id="overlayFile" type="file" accept="image/png,image/jpeg,image/webp">
+      </div>
+      <button class="btn" id="overlayAlignButton" type="button" disabled>Align overlay to the terrain</button>
+      <button class="btn" id="overlayRemoveButton" type="button" hidden>Remove overlay</button>
+      <label class="checkbox-row" for="overlayVisible">
+        <input id="overlayVisible" type="checkbox" checked> Show overlay in Live shadow view
+      </label>
+      <div class="readout-row"><span>Overlay opacity</span><b id="overlayOpacityLabel">100%</b></div>
+      <input id="overlayOpacity" type="range" min="10" max="100" step="5" value="100" aria-label="Overlay opacity">
+      <div class="status" id="overlayStatus" role="status">No overlay image.</div>
+    </section>
+
     <!-- Sun: day of year and time of day -->
     <section class="control-group" aria-labelledby="h-sun">
       <h2 id="h-sun">Sun</h2>
@@ -123,8 +157,20 @@
   <!-- ========== Center: 3D terrain ========== -->
   <main class="map-stage" id="stage">
     <canvas id="terrainCanvas" aria-label="3D terrain with sun and shadow"></canvas>
+    <canvas id="planCanvas" aria-hidden="true"></canvas> <!-- route plan drawn over the terrain -->
     <div id="progressBar"></div>
     <div class="overlay-card terrain-tag" id="terrainTag">Loading terrain…</div>
+    <button class="btn view-reset" id="resetViewButton" type="button">Reset view</button>
+    <!-- Overlay alignment: the picture on the right, the terrain seen from above on the left -->
+    <div class="overlay-card align-panel" id="alignPanel" hidden>
+      <div id="alignStep" role="status"></div>
+      <canvas id="alignImage" aria-label="Overlay picture. Drag to move, scroll to zoom, click to mark a landmark."></canvas>
+      <div class="field-row">
+        <button class="btn primary" id="alignSaveButton" type="button" disabled>Save alignment</button>
+        <button class="btn" id="alignRestartButton" type="button">Start over</button>
+        <button class="btn" id="alignCancelButton" type="button">Cancel</button>
+      </div>
+    </div>
     <div class="map-overlay">
       <div class="overlay-card" id="legend">
         <div id="legendTitle">Live shadow</div>
@@ -137,6 +183,13 @@
 
   <!-- ========== Right panel: report for the selected site ========== -->
   <aside class="panel report-panel">
+    <div class="tab-row" role="tablist" aria-label="Right panel">
+      <button class="tab" id="reportTab" role="tab" aria-selected="true" type="button">Site report</button>
+      <button class="tab" id="planTab" role="tab" aria-selected="false" type="button">Route plan</button>
+    </div>
+
+    <!-- ----- Site report ----- -->
+    <div class="pane" id="reportPane">
     <section class="control-group" aria-labelledby="h-site">
       <h2 id="h-site">Selected site</h2>
       <div class="key-value">
@@ -197,6 +250,111 @@
     </section>
 
     <p class="method-note">Geometry only: no clouds, snow cover, trees or buildings (bare-earth elevation). The panel is taken as 2 m above the ground. USGS loads also fetch a coarse 20 km or wider surround, so distant ridges still cast shadow into the detailed area; files you open yourself have no surround. Irradiance uses a simple clear-sky model with an altitude correction and 10% diffuse light.</p>
+    </div>
+
+    <!-- ----- Route plan: drawing tools and tree clearance ----- -->
+    <div class="pane" id="planPane" hidden>
+      <!-- Scenario: alternative layouts of the same project; trees are shared -->
+      <section class="control-group" aria-labelledby="h-plan-scenario">
+        <h2 id="h-plan-scenario">Scenario</h2>
+        <select id="planScenario" aria-label="Scenario"></select>
+        <div class="button-row">
+          <button class="btn" id="planScenarioNew" type="button">New</button>
+          <button class="btn" id="planScenarioCopy" type="button">Copy</button>
+          <button class="btn" id="planScenarioRename" type="button">Rename</button>
+          <button class="btn" id="planScenarioDelete" type="button">Delete</button>
+        </div>
+        <div class="field-row" id="planRenameRow" hidden>
+          <input id="planScenarioName" type="text" aria-label="Scenario name">
+          <button class="btn" id="planRenameSave" type="button">Save name</button>
+        </div>
+        <label class="checkbox-row" for="planGhost">
+          <input id="planGhost" type="checkbox" checked> Show other scenarios faintly
+        </label>
+      </section>
+
+      <section class="control-group" aria-labelledby="h-plan-view">
+        <h2 id="h-plan-view">Plan view</h2>
+        <button class="btn primary" id="planViewButton" type="button" aria-pressed="false">Open top-down plan view</button>
+        <label class="checkbox-row" for="planPlainLight">
+          <input id="planPlainLight" type="checkbox" checked> Plain lighting while planning
+        </label>
+        <label class="checkbox-row" for="planVisible">
+          <input id="planVisible" type="checkbox" checked> Show the plan on the terrain
+        </label>
+      </section>
+
+      <section class="control-group" aria-labelledby="h-plan-tools">
+        <h2 id="h-plan-tools">Tools</h2>
+        <div class="tool-grid">
+          <button class="btn" data-plan-tool="select" aria-pressed="false" type="button">Select and move</button>
+          <button class="btn" data-plan-tool="measure" aria-pressed="false" type="button">Tape measure</button>
+          <button class="btn" data-plan-tool="trench" aria-pressed="false" type="button"><i class="swatch-trench"></i>Utility trench</button>
+          <button class="btn" data-plan-tool="secondary" aria-pressed="false" type="button"><i class="swatch-secondary"></i>Private buried line</button>
+          <button class="btn" data-plan-tool="overhead" aria-pressed="false" type="button"><i class="swatch-overhead"></i>Overhead line</button>
+          <button class="btn" data-plan-tool="boundary" aria-pressed="false" type="button"><i class="swatch-boundary"></i>Property line</button>
+          <button class="btn" data-plan-tool="transformer" aria-pressed="false" type="button"><i class="swatch-transformer"></i>Transformer</button>
+          <button class="btn" data-plan-tool="marker" aria-pressed="false" type="button"><i class="swatch-marker"></i>Labeled point</button>
+          <button class="btn" data-plan-tool="tree" aria-pressed="false" type="button"><i class="swatch-tree"></i>Mark tree</button>
+        </div>
+        <div class="status" id="planHint" role="status"></div>
+        <div class="field-row">
+          <button class="btn" id="planFinishButton" type="button" hidden>Finish line</button>
+          <button class="btn" id="planUndoButton" type="button" disabled>Undo</button>
+          <button class="btn" id="planRedoButton" type="button" disabled>Redo</button>
+        </div>
+      </section>
+
+      <section class="control-group" aria-labelledby="h-plan-clearance">
+        <h2 id="h-plan-clearance">Tree clearance</h2>
+        <div class="status" id="planHeadline" role="status"></div>
+        <div class="table-scroll">
+          <table class="plan-table" id="planLines"></table>
+        </div>
+        <p class="method-note" id="planNote"></p>
+      </section>
+
+      <section class="control-group" aria-labelledby="h-plan-quantities">
+        <h2 id="h-plan-quantities">Lengths and materials</h2>
+        <div class="table-scroll">
+          <table class="plan-table" id="planQuantities"></table>
+        </div>
+        <div class="key-value" id="planTotals"></div>
+        <p class="method-note" id="planQuantitiesNote"></p>
+      </section>
+
+      <!-- Editor for the selected line, point or tree; filled by js/plan.js -->
+      <section class="control-group" id="planSelection" hidden></section>
+
+      <section class="control-group" aria-labelledby="h-plan-compare">
+        <h2 id="h-plan-compare">Compare scenarios</h2>
+        <div class="table-scroll">
+          <table class="plan-table compare-table" id="planCompare"></table>
+        </div>
+        <p class="method-note" id="planCompareNote"></p>
+      </section>
+
+      <!-- Rules and rates: every number the plan's checks and costs rest on; inputs built by js/plan-scenarios.js -->
+      <details class="config-details">
+        <summary>Rules and rates</summary>
+        <div class="control-group">
+          <div id="planConfig"></div>
+          <button class="btn" id="planConfigReset" type="button">Reset to starting values</button>
+          <p class="method-note">Pole, guy wire and transformer figures start from a utility phone estimate; per-foot rates are rough estimates. Saved with the plan.</p>
+        </div>
+      </details>
+
+      <section class="control-group" aria-labelledby="h-plan-file">
+        <h2 id="h-plan-file">Plan file</h2>
+        <button class="btn" id="planExportButton" type="button">Save the plan to a file</button>
+        <div class="file-drop">
+          <label for="planImportFile">Open a saved plan file:</label><br>
+          <input id="planImportFile" type="file" accept=".json,application/json">
+        </div>
+        <button class="btn" id="planSampleButton" type="button">Load sample plan (Central Park)</button>
+        <div class="status" id="planFileStatus" role="status">The plan is kept in this browser only. Save a file as a backup, or to move it to another computer.</div>
+      </section>
+    </div>
   </aside>
 </div>
 
@@ -216,6 +374,14 @@
 <script src="js/map-layers.js"></script>      <!-- live shadow and heat maps -->
 <script src="js/site-analysis.js"></script>   <!-- horizon, yield, best tilt -->
 <script src="js/charts.js"></script>          <!-- horizon and monthly charts -->
+<script src="js/imagery.js"></script>         <!-- aerial imagery layer -->
+<script src="js/ground-geometry.js"></script> <!-- ground positions and plan distances -->
+<script src="js/overlay.js"></script>         <!-- image overlay and its alignment -->
+<script src="js/plan-quantities.js"></script> <!-- ground length, materials, poles, voltage drop -->
+<script src="js/plan-costs.js"></script>      <!-- scenario totals and rough costs -->
+<script src="js/plan.js"></script>            <!-- route plan: drawing tools, trees, clearance, quantities -->
+<script src="samples/central-park.js"></script>
+<script src="js/plan-scenarios.js"></script>  <!-- scenarios, comparison, rules and rates, plan file -->
 <script src="js/app.js"></script>             <!-- controls, loading flow, startup -->
 </body>
 </html>

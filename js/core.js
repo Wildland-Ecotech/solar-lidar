@@ -29,6 +29,9 @@
   app.state = {
     terrain: null,
     ready: false,              // true once the shadow worker holds the terrain
+    downloadingTerrain: false, // a USGS elevation download is running
+    aligningOverlay: false,    // overlay alignment is open: terrain clicks mark landmarks
+    planViewActive: false,     // plan view is open: terrain clicks belong to the plan tools
     mode: "live",              // "live" | "day" | "year" | "energy"
     dayOfYear: 355,
     minuteOfDay: 630,          // local standard time

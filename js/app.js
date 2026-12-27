@@ -17,6 +17,7 @@
     ["Big Sky, MT", 45.2847, -111.4010],
     ["Jackson Hole (Teton Village), WY", 43.5875, -110.8279],
     ["Alta, UT", 40.5884, -111.6386],
+    ["Central Park, New York, NY", 40.7812, -73.9665],
     ["Custom coordinates", null, null]
   ];
 
@@ -48,6 +49,10 @@
     byId("terrainTag").classList.toggle("sample", terrain.isSample);
 
     app.scene.buildTerrain();
+    app.imagery.onTerrain(terrain);
+    app.overlay.onTerrain(terrain);
+    restoreView(terrain); // before the plan hook, which may reopen plan view on top of it
+    app.plan.onTerrain(terrain);
     app.layers.updateSunPath();
     app.scene.resize();
     await app.layers.startWorker(terrain);
@@ -59,6 +64,48 @@
       app.layers.computeMap();
     }
   }
+
+  /* ---------- remembering the 3D view ---------- */
+
+  /** The view last written to storage, as text, to skip writes when nothing moved. */
+  let savedViewText = "";
+  /** The saved view is restored once, with the first terrain after the page opens. */
+  let viewRestored = false;
+
+  /**
+   * Look at the same ground, from the same angle and distance, as when the page
+   * was last closed. Later terrain changes in the same visit leave the camera alone.
+   */
+  function restoreView(terrain) {
+    if (viewRestored) {
+      return;
+    }
+    viewRestored = true;
+    const saved = storage.loadView();
+    if (!saved) {
+      return;
+    }
+    const target = app.ground.uvFromLatLon(terrain, saved.latitude, saved.longitude);
+    if (target.u < 0 || target.u > 1 || target.v < 0 || target.v > 1) {
+      return; // the saved view belongs to ground outside this terrain
+    }
+    app.scene.setOrbitView({ u: target.u, v: target.v, targetHeightM: saved.targetHeightM, offsetM: saved.offsetM });
+  }
+
+  /** Save the 3D camera view if it changed. Called about once a second and when the page closes. */
+  function saveView() {
+    const view = app.scene.getOrbitView();
+    if (!view || !state.ready) {
+      return;
+    }
+    const target = app.ground.latLonFromUv(state.terrain, view.u, view.v);
+    const text = JSON.stringify({ latitude: target.latitude, longitude: target.longitude, targetHeightM: view.targetHeightM, offsetM: view.offsetM });
+    if (text !== savedViewText) {
+      savedViewText = text;
+      storage.saveView(JSON.parse(text));
+    }
+  }
+  window.addEventListener("pagehide", saveView);
 
   /* ---------- loading from USGS ---------- */
 
@@ -106,6 +153,8 @@
       }
     };
     activeDownload = job;
+    state.downloadingTerrain = true;
+    app.imagery.cancel(); // elevation and imagery share the request queue
     byId("loadButton").textContent = "Cancel download";
     app.usgs.applyPace(paceMs);
     storage.lastFailure = "";
@@ -159,6 +208,7 @@
       return false;
     } finally {
       activeDownload = null;
+      state.downloadingTerrain = false;
       byId("loadButton").textContent = "Load USGS 3DEP elevation";
     }
   }
@@ -223,9 +273,28 @@
     if (hasOption(byId("requestPace"), saved.pace)) {
       byId("requestPace").value = saved.pace;
     }
+    if (typeof saved.imgOn === "boolean") {
+      byId("imageryVisible").checked = saved.imgOn;
+    }
+    if (isFinite(parseFloat(saved.imgFade))) {
+      byId("imageryFade").value = saved.imgFade;
+    }
+    if (typeof saved.overlayOn === "boolean") {
+      byId("overlayVisible").checked = saved.overlayOn;
+    }
+    if (isFinite(parseFloat(saved.overlayOpacity))) {
+      byId("overlayOpacity").value = saved.overlayOpacity;
+    }
+    // Coordinates that differ from the saved menu entry were typed by hand.
+    const preset = PRESETS[+byId("preset").value];
+    if (preset[1] !== null && (+byId("lat").value !== preset[1] || +byId("lon").value !== preset[2])) {
+      byId("preset").value = PRESETS.length - 1;
+    }
   }
   restoreSettings();
   updateGridSummary();
+  app.imagery.applyDisplay();
+  app.overlay.applyDisplay();
 
   // The load button doubles as the cancel button while a download runs.
   byId("loadButton").onclick = function () {
@@ -371,6 +440,8 @@
     }
   };
 
+  byId("resetViewButton").onclick = app.scene.resetView;
+
   /* ---------- picking a site on the terrain ---------- */
 
   // A click selects a site; a drag orbits the camera. Movement under 5 pixels counts as a click.
@@ -381,6 +452,9 @@
   app.scene.canvas.addEventListener("pointerup", function (event) {
     if (!pointerDownAt || !state.ready || Math.hypot(event.clientX - pointerDownAt[0], event.clientY - pointerDownAt[1]) > 5) {
       return;
+    }
+    if (state.aligningOverlay || state.planViewActive) {
+      return; // the click marks a landmark or belongs to a plan tool, see overlay.js and plan.js
     }
     const cell = app.scene.pickCell(event.clientX, event.clientY);
     if (cell) {
@@ -399,8 +473,13 @@
   /* ---------- animation loop ---------- */
 
   let lastPlayStep = 0;
+  let lastViewSave = 0;
   function frame(timestamp) {
     requestAnimationFrame(frame);
+    if (timestamp - lastViewSave > 1000) {
+      lastViewSave = timestamp;
+      saveView();
+    }
     // "Play day": advance five minutes about 25 times a second, once the previous shadow is done.
     if (state.playing && state.ready && timestamp - lastPlayStep > 40 && !app.layers.isLiveBusy()) {
       lastPlayStep = timestamp;
@@ -419,6 +498,7 @@
       setMinuteOfDay(minute);
     }
     app.scene.render();
+    app.plan.draw();
   }
 
   /* ---------- startup ---------- */

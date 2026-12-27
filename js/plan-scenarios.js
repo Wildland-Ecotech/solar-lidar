@@ -307,6 +307,22 @@
       opened.trees.length + " tree" + (opened.trees.length === 1 ? "" : "s") + ". Undo brings back the plan it replaced.");
   };
 
+  /** Open the sample plan shipped in samples/central-park.js in place of the current plan. */
+  byId("planSampleButton").onclick = function () {
+    const sample = app.samplePlan ? plans.normalizePlan(JSON.parse(JSON.stringify(app.samplePlan))) : null;
+    if (!sample) {
+      setFileStatus("The sample plan did not load. Check that the samples folder sits beside index.html.", true);
+      return;
+    }
+    plans.replacePlan(sample);
+    const terrain = app.state.terrain;
+    const firstTree = sample.trees[0];
+    const place = terrain && firstTree ? app.ground.uvFromLatLon(terrain, firstTree.latitude, firstTree.longitude) : null;
+    const onTerrain = place && place.u >= 0 && place.u <= 1 && place.v >= 0 && place.v <= 1;
+    setFileStatus("Loaded the sample plan: " + sample.trees.length + " trees and a utility trench. Undo brings back the plan it replaced." +
+      (onTerrain ? "" : " It lies outside this terrain: pick the place \"Central Park, New York, NY\" at 2 km and load it."), !onTerrain);
+  };
+
   /* ---------- startup ---------- */
 
   buildConfig();
